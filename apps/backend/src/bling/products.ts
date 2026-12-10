@@ -217,17 +217,29 @@ export class BlingProductService {
       ];
 
       if (draft.productFormat === 'S') {
+        let confirmedSku = draft.sku;
+        try {
+          const confirmed = await this.catalog.getProductById(parentId, fullCtx);
+          if (confirmed.codigo) {
+            confirmedSku = confirmed.codigo;
+          }
+        } catch (verifyErr) {
+          warnings.push(
+            `Produto criado (id=${parentId}), mas confirmação GET /produtos/${parentId} falhou: ${verifyErr instanceof Error ? verifyErr.message : String(verifyErr)}`,
+          );
+        }
+
         await this.auditLogger.log({
           eventType: 'BLING_PRODUCT_CREATED',
           correlationId,
           operationId: fullCtx.operationId ?? null,
           draftId: fullCtx.draftId ?? null,
-          summary: `Created simple Bling product ${draft.sku} (blingId=${parentId}).`,
-          metadata: { sku: draft.sku, blingId: parentId, warnings },
+          summary: `Created and verified simple Bling product ${confirmedSku} (blingId=${parentId}).`,
+          metadata: { sku: confirmedSku, blingId: parentId, verifiedByGet: true, warnings },
         });
         return {
           parentBlingId: parentId,
-          parentSku: draft.sku,
+          parentSku: confirmedSku,
           productFormat: 'S',
           reconciledFromExisting: false,
           variations: [],

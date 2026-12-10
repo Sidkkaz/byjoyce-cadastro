@@ -2,6 +2,7 @@ import type {
   BlingOAuthStatusResponse,
   DepositOption,
   DraftSummary,
+  StockConsistencyReport,
   ValidateDraftResponse,
 } from '@byjoyce/shared';
 import { AlertCircle, CheckCircle2, RefreshCw, Send, Warehouse, X } from 'lucide-react';
@@ -23,6 +24,7 @@ interface BatchItemState {
   message?: string;
   operationId?: string;
   blingProductId?: number | null;
+  stockReport?: StockConsistencyReport | null;
 }
 
 export function BatchSendModal({
@@ -108,9 +110,32 @@ export function BatchSendModal({
   }, [selectedDrafts]);
 
   const readyItems = items.filter((i) => i.status === 'ready');
+  const sentItems = items.filter((i) => i.status === 'sent');
+  const errorItems = items.filter((i) => i.status === 'error');
   const blockedCount = items.filter((i) => i.status === 'blocked').length;
-  const totalVariations = readyItems.reduce((acc, i) => acc + i.summary.variationCount, 0);
-  const totalStock = readyItems.reduce((acc, i) => acc + i.summary.totalQuantity, 0);
+  const totalEligible = items.filter((i) => i.status !== 'blocked').length;
+  const processedCount = sentItems.length + errorItems.length;
+  const progressPct =
+    totalEligible > 0 ? Math.round((processedCount / totalEligible) * 100) : 0;
+
+  const totalVariations = items
+    .filter((i) => i.status === 'ready' || i.status === 'sending' || i.status === 'sent')
+    .reduce((acc, i) => acc + i.summary.variationCount, 0);
+  const totalStock = items
+    .filter((i) => i.status === 'ready' || i.status === 'sending' || i.status === 'sent')
+    .reduce((acc, i) => acc + i.summary.totalQuantity, 0);
+  const verifiedStockCount = sentItems.reduce(
+    (acc, i) =>
+      acc +
+      (i.stockReport?.items.filter(
+        (x) => x.status === 'VERIFIED' || x.status === 'CORRECTED',
+      ).length ?? 0),
+    0,
+  );
+  const totalDivergences = sentItems.reduce(
+    (acc, i) => acc + (i.stockReport?.divergencesFound ?? 0),
+    0,
+  );
 
   const handleStartBatch = async () => {
     if (readyItems.length === 0 || !blingConnected) return;
@@ -139,6 +164,7 @@ export function BatchSendModal({
                   status: 'sent',
                   operationId: res.operationId,
                   blingProductId: res.blingParentProductId,
+                  stockReport: res.stockReport ?? null,
                 }
               : p,
           ),
@@ -198,11 +224,66 @@ export function BatchSendModal({
             </div>
           )}
 
+          {(sending || finished) && (
+            <div>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  marginBottom: 6,
+                }}
+              >
+                <span>
+                  {sending
+                    ? `Enviando e conferindo no Bling (${processedCount}/${totalEligible})…`
+                    : `Concluído: ${sentItems.length} confirmado(s) no Bling${errorItems.length > 0 ? ` · ${errorItems.length} erro(s)` : ''}`}
+                </span>
+                <span className="tabular">{progressPct}%</span>
+              </div>
+              <div
+                style={{
+                  height: 8,
+                  borderRadius: 999,
+                  background: 'var(--bg-subtle)',
+                  overflow: 'hidden',
+                }}
+              >
+                <div
+                  style={{
+                    width: `${progressPct}%`,
+                    height: '100%',
+                    background:
+                      errorItems.length > 0 ? 'var(--status-warning-ink)' : 'var(--accent-approve)',
+                    transition: 'width 200ms ease',
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {finished && sentItems.length > 0 && (
+            <div
+              className={`banner ${errorItems.length > 0 || totalDivergences > 0 ? 'banner-warning' : 'banner-success'}`}
+              role="status"
+            >
+              <div className="banner-content">
+                <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
+                <span>
+                  Auditoria Bling: <strong>{sentItems.length}</strong> produto(s) pai,{' '}
+                  <strong>{verifiedStockCount}</strong> saldo(s) conferido(s) via GET /saldos
+                  {totalDivergences > 0 ? ` · ${totalDivergences} divergência(s) tratada(s)` : ''}.
+                </span>
+              </div>
+            </div>
+          )}
+
           <div className="kpi-strip">
             <div className="kpi-cell">
-              <div className="kpi-label">Prontos</div>
+              <div className="kpi-label">Prontos / Enviados</div>
               <div className="kpi-value tabular">
-                {readyItems.length} / {items.length}
+                {finished ? `${sentItems.length} / ${items.length}` : `${readyItems.length} / ${items.length}`}
               </div>
             </div>
             <div className="kpi-cell">
@@ -275,6 +356,17 @@ export function BatchSendModal({
                       <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
                         {item.summary.sku}
                       </div>
+                      {item.stockReport && (
+                        <div style={{ fontSize: 11.5, color: 'var(--status-success-ink)', marginTop: 2 }}>
+                          Estoque conferido:{' '}
+                          {
+                            item.stockReport.items.filter(
+                              (x) => x.status === 'VERIFIED' || x.status === 'CORRECTED',
+                            ).length
+                          }
+                          /{item.stockReport.items.length}
+                        </div>
+                      )}
                       {item.message && (
                         <div style={{ fontSize: 11.5, color: 'var(--status-danger-ink)', marginTop: 2 }}>
                           {item.message}
