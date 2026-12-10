@@ -639,7 +639,7 @@ export class PublishSagaService {
   }): Promise<StockCheckResponse> {
     const lockKey = `lock:op:commit:${params.operationId}`;
     return this.deps.operationalStore.withLock(lockKey, 30_000, async () => {
-      const { operation, draft, parentId, depositId, ctx } =
+      let { operation, draft, parentId, depositId, ctx } =
         await this.loadOperationAndDepositForStock(
           params.operationId,
           params.correlationId,
@@ -653,11 +653,23 @@ export class PublishSagaService {
         depositId,
         ctx,
       });
+      draft = updatedDraft;
+
+      const completed = this.tryCompleteOperationIfVerified({
+        operation,
+        draft,
+        report,
+        actorId: params.actorId,
+        correlationId: params.correlationId,
+        summary: `Operação ${operation.id} concluída após conferência manual de estoque.`,
+      });
+      operation = completed.operation;
+      draft = completed.draft;
 
       this.deps.auditService.record({
         correlationId: params.correlationId,
         operationId: operation.id,
-        draftId: updatedDraft.id,
+        draftId: draft.id,
         eventType: 'BLING_STOCK_VERIFIED',
         actorType: 'operator',
         actorId: params.actorId,
@@ -679,7 +691,7 @@ export class PublishSagaService {
         allVerified: report.allVerified,
         divergencesFound: report.divergencesFound,
         stockReport: report,
-        draft: updatedDraft,
+        draft,
         operation,
       };
     });
@@ -799,29 +811,16 @@ export class PublishSagaService {
       });
       draft = updatedDraft;
 
-      // If all items are now verified and operation was awaiting manual intervention/partial, complete it
-      if (
-        report.allVerified &&
-        (operation.state === 'NEEDS_MANUAL_INTERVENTION' ||
-          operation.state === 'PARTIAL_SUCCESS' ||
-          operation.state === 'STOCK_VERIFYING')
-      ) {
-        try {
-          const completed = this.transitionBoth(operation.id, draft, 'COMPLETED', {
-            correlationId: params.correlationId,
-            actorType: 'operator',
-            actorId: params.actorId,
-            summary: `Operação ${operation.id} concluída após ajuste manual de estoque.`,
-            eventType: 'OPERATION_COMPLETED',
-            errorCode: null,
-            errorMessage: null,
-          });
-          operation = completed.operation;
-          draft = completed.draft;
-        } catch {
-          // Keep current state if state machine disallows direct transition
-        }
-      }
+      const completed = this.tryCompleteOperationIfVerified({
+        operation,
+        draft,
+        report,
+        actorId: params.actorId,
+        correlationId: params.correlationId,
+        summary: `Operação ${operation.id} concluída após ajuste manual de estoque.`,
+      });
+      operation = completed.operation;
+      draft = completed.draft;
 
       this.deps.auditService.record({
         correlationId: params.correlationId,
@@ -868,6 +867,39 @@ export class PublishSagaService {
         operation,
       };
     });
+  }
+
+  private tryCompleteOperationIfVerified(params: {
+    operation: OperationRecord;
+    draft: ProductDraft;
+    report: StockConsistencyReport;
+    actorId: string;
+    correlationId: string;
+    summary: string;
+  }): { operation: OperationRecord; draft: ProductDraft } {
+    const { operation, draft, report, actorId, correlationId, summary } = params;
+    if (
+      report.allVerified &&
+      (operation.state === 'PRODUCTS_CREATED' ||
+        operation.state === 'NEEDS_MANUAL_INTERVENTION' ||
+        operation.state === 'PARTIAL_SUCCESS' ||
+        operation.state === 'STOCK_VERIFYING')
+    ) {
+      try {
+        return this.transitionBoth(operation.id, draft, 'COMPLETED', {
+          correlationId,
+          actorType: 'operator',
+          actorId,
+          summary,
+          eventType: 'OPERATION_COMPLETED',
+          errorCode: null,
+          errorMessage: null,
+        });
+      } catch {
+        // Keep current state if state machine disallows direct transition
+      }
+    }
+    return { operation, draft };
   }
 
   private async loadOperationAndDepositForStock(
