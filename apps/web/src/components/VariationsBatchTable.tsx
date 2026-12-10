@@ -211,7 +211,11 @@ export function VariationsBatchTable({
   };
 
   return (
-    <section className="card" aria-label="Variações">
+    <section
+      className="card"
+      aria-label="Variações"
+      style={{ borderLeft: '3px solid var(--accent-approve)' }}
+    >
       <div className="card-header" style={{ padding: '12px 18px' }}>
         <h2 className="card-title" style={{ fontSize: 14 }}>
           <Layers size={15} />

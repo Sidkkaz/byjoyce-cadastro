@@ -917,6 +917,61 @@ a {
   color: var(--ink-primary);
 }
 
+/* Parent -> Variation Fork Rows (Bling-inspired hierarchy) */
+.fork-row {
+  background: var(--bg-hover);
+}
+
+.fork-row:hover td {
+  background: var(--bg-subtle);
+}
+
+.fork-branch-cell {
+  position: relative;
+  padding-left: 28px !important;
+}
+
+.fork-branch-cell::before {
+  content: '';
+  position: absolute;
+  left: 14px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--accent-approve);
+}
+
+.fork-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+}
+
+.fork-count-hint {
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent-approve);
+}
+
+.copy-sku-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 4px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.copy-sku-btn:hover {
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+}
+
 .action-group {
   display: flex;
   align-items: center;

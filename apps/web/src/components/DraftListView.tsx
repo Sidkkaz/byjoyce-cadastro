@@ -1,15 +1,24 @@
-import type { BlingOAuthStatusResponse, DraftSummary, OperationState } from '@byjoyce/shared';
+import type {
+  BlingOAuthStatusResponse,
+  DraftSummary,
+  OperationState,
+  ProductDraft,
+} from '@byjoyce/shared';
 import {
   AlertCircle,
   ArrowRight,
   Ban,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Copy,
   Inbox,
   RefreshCw,
   Search,
   Send,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiClientError, apiClient } from '../api/client';
 import { formatBRL, formatDateTime } from '../lib/format';
 import { BatchSendModal } from './BatchSendModal';
@@ -102,6 +111,12 @@ export function DraftListView({
   const [batchFeedback, setBatchFeedback] = useState<string | null>(null);
   const [showBatchModal, setShowBatchModal] = useState(false);
 
+  // Fork expansion state (parent -> variation child rows)
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
+  const [loadedDetails, setLoadedDetails] = useState<Record<string, ProductDraft>>({});
+  const [loadingDetailIds, setLoadingDetailIds] = useState<Set<string>>(new Set());
+  const [copiedSku, setCopiedSku] = useState<string | null>(null);
+
   const loadDrafts = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -141,6 +156,45 @@ export function DraftListView({
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
+  const toggleExpand = async (draftId: string) => {
+    const isExpanded = expandedIds.has(draftId);
+    if (isExpanded) {
+      setExpandedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(draftId);
+        return next;
+      });
+      return;
+    }
+
+    setExpandedIds((prev) => new Set(prev).add(draftId));
+    if (!loadedDetails[draftId]) {
+      setLoadingDetailIds((prev) => new Set(prev).add(draftId));
+      try {
+        const full = await apiClient.getDraft(draftId);
+        setLoadedDetails((prev) => ({ ...prev, [draftId]: full }));
+      } catch {
+        // leave empty on error
+      } finally {
+        setLoadingDetailIds((prev) => {
+          const next = new Set(prev);
+          next.delete(draftId);
+          return next;
+        });
+      }
+    }
+  };
+
+  const handleCopySku = async (sku: string) => {
+    try {
+      await navigator.clipboard.writeText(sku);
+      setCopiedSku(sku);
+      window.setTimeout(() => setCopiedSku((cur) => (cur === sku ? null : cur)), 1400);
+    } catch {
+      // clipboard unavailable
+    }
+  };
+
   const selectableItems = useMemo(
     () => items.filter((i) => SELECTABLE_FOR_BATCH.has(i.state)),
     [items],
@@ -179,10 +233,11 @@ export function DraftListView({
     let errCount = 0;
     for (const item of selectedItems) {
       try {
-        await apiClient.recalculateSku(item.id, {
+        const updated = await apiClient.recalculateSku(item.id, {
           expectedVersion: item.version,
           forceCatalogRescan: okCount === 0,
         });
+        setLoadedDetails((prev) => ({ ...prev, [item.id]: updated }));
         okCount += 1;
       } catch {
         errCount += 1;
@@ -210,7 +265,7 @@ export function DraftListView({
         });
         okCount += 1;
       } catch {
-        // skip non-cancellable items
+        // skip
       }
     }
     setSelectedIds(new Set());
@@ -360,8 +415,9 @@ export function DraftListView({
                         aria-label="Selecionar todos elegíveis"
                       />
                     </th>
-                    <th>Produto / SKU</th>
-                    <th className="num-col">Var.</th>
+                    <th>Produto</th>
+                    <th>SKU</th>
+                    <th>Un</th>
                     <th className="num-col">Preço</th>
                     <th className="num-col">Estoque</th>
                     <th>Recebido</th>
@@ -374,48 +430,124 @@ export function DraftListView({
                   {items.map((item) => {
                     const selectable = SELECTABLE_FOR_BATCH.has(item.state);
                     const checked = selectedIds.has(item.id);
+                    const hasVariations = item.productFormat === 'V' && item.variationCount > 0;
+                    const isExpanded = expandedIds.has(item.id);
+                    const detail = loadedDetails[item.id];
+                    const loadingDetail = loadingDetailIds.has(item.id);
+
                     return (
-                      <tr
-                        key={item.id}
-                        className="clickable"
-                        onClick={() => onOpenDraft(item.id)}
-                      >
-                        <td onClick={(e) => e.stopPropagation()}>
-                          <input
-                            type="checkbox"
-                            className="checkbox-input"
-                            checked={checked}
-                            disabled={!selectable}
-                            onChange={() => toggleRow(item.id)}
-                            aria-label={`Selecionar ${item.name}`}
-                          />
-                        </td>
-                        <td>
-                          <div style={{ fontWeight: 600, color: 'var(--ink-primary)' }}>
-                            {item.name}
-                          </div>
-                          <div className="mono" style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                            {item.sku}
-                          </div>
-                        </td>
-                        <td className="num-col tabular">
-                          {item.productFormat === 'V' ? item.variationCount : '—'}
-                        </td>
-                        <td className="num-col tabular" style={{ fontWeight: 550 }}>
-                          {formatBRL(item.price)}
-                        </td>
-                        <td className="num-col tabular">{item.totalQuantity}</td>
-                        <td className="tabular" style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
-                          {formatDateTime(item.createdAt)}
-                        </td>
-                        <td>
-                          <OperationStateBadge state={item.state} />
-                        </td>
-                        <td>{renderOperationAction(item, onOpenOperation)}</td>
-                        <td style={{ textAlign: 'right' }}>
-                          <ArrowRight size={14} color="var(--ink-muted)" />
-                        </td>
-                      </tr>
+                      <Fragment key={item.id}>
+                        <tr className="clickable" onClick={() => onOpenDraft(item.id)}>
+                          <td onClick={(e) => e.stopPropagation()}>
+                            <input
+                              type="checkbox"
+                              className="checkbox-input"
+                              checked={checked}
+                              disabled={!selectable}
+                              onChange={() => toggleRow(item.id)}
+                              aria-label={`Selecionar ${item.name}`}
+                            />
+                          </td>
+                          <td>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                              {hasVariations ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-xs btn-ghost"
+                                  style={{ padding: '2px 4px' }}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void toggleExpand(item.id);
+                                  }}
+                                  aria-label={isExpanded ? 'Recolher variações' : 'Expandir variações'}
+                                >
+                                  {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                                </button>
+                              ) : (
+                                <span style={{ width: 22 }} />
+                              )}
+                              <span style={{ fontWeight: 600, color: 'var(--ink-primary)' }}>
+                                {item.name}
+                              </span>
+                              {hasVariations && (
+                                <span className="fork-count-hint">
+                                  ({item.variationCount}{' '}
+                                  {item.variationCount === 1 ? 'variação' : 'variações'})
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              className="copy-sku-btn"
+                              onClick={() => void handleCopySku(item.sku)}
+                              title="Copiar SKU"
+                            >
+                              <span>{item.sku}</span>
+                              {copiedSku === item.sku ? <Check size={11} /> : <Copy size={11} />}
+                            </button>
+                          </td>
+                          <td style={{ color: 'var(--ink-muted)', fontSize: 12.5 }}>UN</td>
+                          <td className="num-col tabular" style={{ fontWeight: 550 }}>
+                            {formatBRL(item.price)}
+                          </td>
+                          <td className="num-col tabular">{item.totalQuantity}</td>
+                          <td className="tabular" style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+                            {formatDateTime(item.createdAt)}
+                          </td>
+                          <td>
+                            <OperationStateBadge state={item.state} />
+                          </td>
+                          <td>{renderOperationAction(item, onOpenOperation)}</td>
+                          <td style={{ textAlign: 'right' }}>
+                            <ArrowRight size={14} color="var(--ink-muted)" />
+                          </td>
+                        </tr>
+
+                        {isExpanded && loadingDetail && (
+                          <tr className="fork-row">
+                            <td />
+                            <td colSpan={9} className="fork-branch-cell" style={{ color: 'var(--ink-muted)', fontSize: 12.5 }}>
+                              <RefreshCw size={12} className="spin" style={{ marginRight: 6, verticalAlign: 'middle' }} />
+                              Carregando variações…
+                            </td>
+                          </tr>
+                        )}
+
+                        {isExpanded &&
+                          detail?.variations.map((v) => (
+                            <tr
+                              key={v.id}
+                              className="fork-row clickable"
+                              onClick={() => onOpenDraft(item.id)}
+                            >
+                              <td />
+                              <td className="fork-branch-cell">
+                                <span className="fork-name">
+                                  {detail.name} {v.blingVariationName}
+                                </span>
+                              </td>
+                              <td onClick={(e) => e.stopPropagation()}>
+                                <button
+                                  type="button"
+                                  className="copy-sku-btn"
+                                  onClick={() => void handleCopySku(v.sku)}
+                                  title="Copiar SKU"
+                                >
+                                  <span>{v.sku}</span>
+                                  {copiedSku === v.sku ? <Check size={11} /> : <Copy size={11} />}
+                                </button>
+                              </td>
+                              <td style={{ color: 'var(--ink-muted)', fontSize: 12.5 }}>
+                                {detail.unit}
+                              </td>
+                              <td className="num-col tabular">{formatBRL(v.price)}</td>
+                              <td className="num-col tabular">{v.quantity}</td>
+                              <td colSpan={4} />
+                            </tr>
+                          ))}
+                      </Fragment>
                     );
                   })}
                 </tbody>
