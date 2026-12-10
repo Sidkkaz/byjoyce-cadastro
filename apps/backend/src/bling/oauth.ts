@@ -304,7 +304,7 @@ export class BlingOAuthService {
     const needsRefresh = options.forceRefresh === true || Number.isNaN(expiresAtMs) || now + bufferMs >= expiresAtMs;
 
     if (!needsRefresh) {
-      return decryptSecret(record.accessTokenCiphertext, this.config.encryptionKeyHex);
+      return this.safeDecrypt(record.accessTokenCiphertext, accountKey);
     }
 
     return this.refreshAccessTokenSingleFlight(accountKey, record.updatedAt, ctx);
@@ -376,7 +376,7 @@ export class BlingOAuthService {
     try {
       // Double-check inside the lock so we never refresh twice consecutively
       const latest = await this.tokenStore.getToken(accountKey);
-      if (!latest || !latest.refreshTokenCiphertext) {
+      if (!latest || latest.connectionState === 'DISCONNECTED' || !latest.refreshTokenCiphertext) {
         throw new BlingApiError({
           httpStatus: 401,
           category: 'AUTH_REAUTH_REQUIRED',
@@ -409,13 +409,10 @@ export class BlingOAuthService {
         latest.updatedAt !== observedUpdatedAt &&
         Date.parse(latest.expiresAt) > this.nowFn() + 30_000
       ) {
-        return decryptSecret(latest.accessTokenCiphertext, this.config.encryptionKeyHex);
+        return this.safeDecrypt(latest.accessTokenCiphertext, accountKey);
       }
 
-      const refreshToken = decryptSecret(
-        latest.refreshTokenCiphertext,
-        this.config.encryptionKeyHex,
-      );
+      const refreshToken = this.safeDecrypt(latest.refreshTokenCiphertext, accountKey);
 
       await this.rateLimiter.acquireOAuthTokenSlot(this.config.oauthTokenUrl);
 
@@ -502,31 +499,38 @@ export class BlingOAuthService {
           : record.refreshTokenCiphertext || record.accessTokenCiphertext;
 
       if (ciphertext) {
-        const token = decryptSecret(ciphertext, this.config.encryptionKeyHex);
-        const body = new URLSearchParams({
-          token,
-          token_type_hint: hint,
-        });
-        if (options.revokeAction) body.set('revoke_action', options.revokeAction);
-        if (options.revokeTarget) body.set('revoke_target', options.revokeTarget);
-
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), this.config.timeoutMs);
+        let token: string | null = null;
         try {
-          await this.fetchFn(this.config.oauthRevokeUrl, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/x-www-form-urlencoded',
-              Authorization: this.getBasicAuthHeader(),
-              ...(this.config.enableJwt
-                ? { [BLING_HEADERS.ENABLE_JWT]: BLING_HEADERS.ENABLE_JWT_VALUE }
-                : {}),
-            },
-            body: body.toString(),
-            signal: controller.signal,
+          token = decryptSecret(ciphertext, this.config.encryptionKeyHex);
+        } catch {
+          token = null;
+        }
+        if (token) {
+          const body = new URLSearchParams({
+            token,
+            token_type_hint: hint,
           });
-        } finally {
-          clearTimeout(timer);
+          if (options.revokeAction) body.set('revoke_action', options.revokeAction);
+          if (options.revokeTarget) body.set('revoke_target', options.revokeTarget);
+
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), this.config.timeoutMs);
+          try {
+            await this.fetchFn(this.config.oauthRevokeUrl, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                Authorization: this.getBasicAuthHeader(),
+                ...(this.config.enableJwt
+                  ? { [BLING_HEADERS.ENABLE_JWT]: BLING_HEADERS.ENABLE_JWT_VALUE }
+                  : {}),
+              },
+              body: body.toString(),
+              signal: controller.signal,
+            });
+          } finally {
+            clearTimeout(timer);
+          }
         }
       }
     }
@@ -690,6 +694,27 @@ export class BlingOAuthService {
     };
     await this.tokenStore.saveToken(record);
     return record;
+  }
+
+  private safeDecrypt(ciphertext: string, accountKey: string): string {
+    try {
+      return decryptSecret(ciphertext, this.config.encryptionKeyHex);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to decrypt Bling OAuth token.';
+      void this.tokenStore.updateConnectionState(accountKey, 'NEEDS_REAUTH', msg);
+      throw new BlingApiError({
+        httpStatus: 401,
+        category: 'AUTH_REAUTH_REQUIRED',
+        blingType: 'DECRYPTION_FAILED',
+        message: 'Stored Bling OAuth token could not be decrypted.',
+        description: msg,
+        retryable: false,
+        requiresReconciliation: false,
+        endpoint: this.config.oauthTokenUrl,
+        method: 'POST',
+        cause: err,
+      });
+    }
   }
 
   private isTerminalRefreshError(err: BlingApiError): boolean {

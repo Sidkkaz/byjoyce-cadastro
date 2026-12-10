@@ -1359,7 +1359,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
   app.get<{
     Querystring: { code?: string; state?: string; error?: string; error_description?: string };
   }>('/api/v1/oauth/bling/callback', async (req, reply) => {
-    const webOrigin = env.WEB_ORIGIN.split(',')[0]?.trim().replace(/\/+$/, '') || 'http://localhost:5173';
+    const firstOrigin = env.WEB_ORIGIN.split(',')[0]?.trim().replace(/\/+$/, '');
+    const webOrigin =
+      firstOrigin && firstOrigin !== '*'
+        ? firstOrigin
+        : env.APP_BASE_URL.replace(/\/+$/, '');
     try {
       await blingOAuth.handleCallback(
         {
@@ -1374,6 +1378,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
     } catch (err) {
       metrics.inc('authErrors');
       const reason = err instanceof BlingApiError ? err.blingType : 'oauth_callback_failed';
+      req.log.error({ err, correlationId: req.correlationId, reason }, 'Bling OAuth callback failed');
       return reply.redirect(`${webOrigin}/?oauth=error&reason=${encodeURIComponent(reason)}`);
     }
   });

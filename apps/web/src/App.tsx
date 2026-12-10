@@ -111,7 +111,34 @@ export function App() {
   }
 
   if (!user || route.page === 'login') {
-    return <LoginView onAuthenticated={(u) => void handleAuthenticated(u)} />;
+    return (
+      <>
+        {globalBanner && (
+          <div
+            className={`banner banner-${globalBanner.tone}`}
+            style={{ maxWidth: 480, margin: '16px auto 0' }}
+            role="status"
+          >
+            <div className="banner-content">
+              {globalBanner.tone === 'success' ? (
+                <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              ) : (
+                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              )}
+              <span>{globalBanner.text}</span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-xs btn-ghost"
+              onClick={() => setGlobalBanner(null)}
+            >
+              Fechar
+            </button>
+          </div>
+        )}
+        <LoginView onAuthenticated={(u) => void handleAuthenticated(u)} />
+      </>
+    );
   }
 
   return (
