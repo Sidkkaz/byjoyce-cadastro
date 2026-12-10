@@ -27,7 +27,7 @@ import {
   type BlingTokenStore,
 } from './types.js';
 
-const OAUTH_STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const OAUTH_STATE_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const REFRESH_TOKEN_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000; // Bling documented 30 days
 const REFRESH_LOCK_TTL_MS = 20_000;
 

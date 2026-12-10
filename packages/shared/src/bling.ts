@@ -29,9 +29,13 @@ export const BLING_HEADERS = {
 
 export const BlingOAuthTokenResponseSchema = z.object({
   access_token: z.string().min(1),
-  expires_in: z.number().int().positive(),
-  token_type: z.string().min(1),
-  scope: z.string().optional().default(''),
+  expires_in: z.coerce.number().int().positive(),
+  token_type: z.string().min(1).default('Bearer'),
+  scope: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ''),
   refresh_token: z.string().min(1),
 });
 export type BlingOAuthTokenResponse = z.infer<typeof BlingOAuthTokenResponseSchema>;

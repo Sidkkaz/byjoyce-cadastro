@@ -32,7 +32,7 @@ export function App() {
   // Inspect OAuth callback query parameters once on mount
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const oauthResult = params.get('bling_oauth') ?? params.get('bling');
+    const oauthResult = params.get('oauth') ?? params.get('bling_oauth') ?? params.get('bling');
     const oauthReason = params.get('reason') ?? params.get('error');
     if (oauthResult) {
       if (oauthResult === 'connected' || oauthResult === 'ok') {
@@ -48,6 +48,7 @@ export function App() {
             : 'Não foi possível concluir a autorização OAuth do Bling.',
         });
       }
+      params.delete('oauth');
       params.delete('bling_oauth');
       params.delete('bling');
       params.delete('reason');
