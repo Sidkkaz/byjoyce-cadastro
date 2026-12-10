@@ -139,7 +139,7 @@ export function computeNextSequentialSku(
     }
   }
 
-  const width = Math.max(minDigits, observedWidth);
+  const width = observedWidth > 0 ? observedWidth : minDigits;
   let next = maxNum + 1;
   const format = (n: number) =>
     mode === 'attached'

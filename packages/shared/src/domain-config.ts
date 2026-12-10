@@ -97,7 +97,7 @@ export const DEFAULT_BYJOYCE_DOMAIN_CONFIG: DomainConfig = {
     { prefix: 'PLS', categoryLabel: 'Pulseira', keywords: ['PULSEIRA'], minDigits: 3 },
     { prefix: 'BRC', categoryLabel: 'Bracelete', keywords: ['BRACELETE'], minDigits: 3 },
     { prefix: 'BRN', categoryLabel: 'Brinco', keywords: ['BRINCO', 'ARGOLA'], minDigits: 3 },
-    { prefix: 'ANL', categoryLabel: 'Anel', keywords: ['ANEL', 'ALIANCA'], minDigits: 3 },
+    { prefix: 'ANEL', categoryLabel: 'Anel', keywords: ['ANEL', 'ALIANCA'], minDigits: 3 },
     { prefix: 'TRN', categoryLabel: 'Tornozeleira', keywords: ['TORNOZELEIRA'], minDigits: 3 },
   ],
   draftExpirationHours: 48,

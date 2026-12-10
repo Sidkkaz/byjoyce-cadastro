@@ -391,8 +391,8 @@ describe('Byjoyce Cadastro — 20 Mandatory QA, Security, Concurrency & Recovery
     expect(draft.skuPrefix).toBe('CJT');
     expect(draft.productFormat).toBe('V');
     expect(draft.variations).toHaveLength(6);
-    expect(draft.variations[0]?.attributes).toEqual({ Cor: 'Preta', Tamanho: 'P' });
-    expect(draft.variations[5]?.attributes).toEqual({ Cor: 'Branca', Tamanho: 'G' });
+    expect(draft.variations[0]?.attributes).toEqual({ Cor: 'PRETA', Tamanho: 'P' });
+    expect(draft.variations[5]?.attributes).toEqual({ Cor: 'BRANCA', Tamanho: 'G' });
     // Bling multi-attribute format includes both attributes separated by ';'
     expect(draft.variations[0]?.blingVariationName).toMatch(/COR:.*PRETA.*TAMANHO:.*P/i);
     expect(new Set(draft.variations.map((v) => v.sku)).size).toBe(6);

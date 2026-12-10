@@ -155,10 +155,7 @@ function formatVariationDisplay(attributes: Record<string, string>): {
 function normalizeColorName(raw: string): string {
   const trimmed = raw.trim().replace(/^[-•*]\s*/, '');
   if (!trimmed) return '';
-  return trimmed
-    .split(/\s+/)
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
-    .join(' ');
+  return trimmed.replace(/\s+/g, ' ').toUpperCase();
 }
 
 function isSizeToken(token: string): boolean {
@@ -289,12 +286,19 @@ export function parseWhatsAppMessageDeterministic(rawText: string): ParsedProduc
     }
 
     // Weight: peso líquido / peso bruto / peso genérico
+    // When unit is omitted: values < 1 are already in kg (e.g. "0,005"), values >= 1 are in grams (e.g. "50")
+    const parseWeightKg = (val: number, unitRaw?: string): number => {
+      if (unitRaw) {
+        const unit = unitRaw.toLowerCase();
+        return unit.startsWith('k') ? val : Math.round((val / 1000) * 100000) / 100000;
+      }
+      return val < 1 ? val : Math.round((val / 1000) * 100000) / 100000;
+    };
     const netWeightMatch = line.match(/peso\s+l[íi]q(?:uido)?\s*[:\-]?\s*(\d+(?:[.,]\d+)?)\s*(kg|g|gramas?)?/i);
     if (netWeightMatch?.[1]) {
       const val = parseBrazilianNumber(netWeightMatch[1]);
       if (val !== null) {
-        const unit = (netWeightMatch[2] ?? 'g').toLowerCase();
-        netWeightKg = unit.startsWith('k') ? val : Math.round((val / 1000) * 10000) / 10000;
+        netWeightKg = parseWeightKg(val, netWeightMatch[2]);
       }
       consumedLines.add(i);
     }
@@ -302,8 +306,7 @@ export function parseWhatsAppMessageDeterministic(rawText: string): ParsedProduc
     if (grossWeightMatch?.[1]) {
       const val = parseBrazilianNumber(grossWeightMatch[1]);
       if (val !== null) {
-        const unit = (grossWeightMatch[2] ?? 'g').toLowerCase();
-        grossWeightKg = unit.startsWith('k') ? val : Math.round((val / 1000) * 10000) / 10000;
+        grossWeightKg = parseWeightKg(val, grossWeightMatch[2]);
       }
       consumedLines.add(i);
     }
@@ -312,8 +315,7 @@ export function parseWhatsAppMessageDeterministic(rawText: string): ParsedProduc
       if (weightMatch?.[1]) {
         const val = parseBrazilianNumber(weightMatch[1]);
         if (val !== null) {
-          const unit = (weightMatch[2] ?? 'g').toLowerCase();
-          const kg = unit.startsWith('k') ? val : Math.round((val / 1000) * 10000) / 10000;
+          const kg = parseWeightKg(val, weightMatch[2]);
           netWeightKg = kg;
           grossWeightKg = kg;
         }
@@ -373,6 +375,15 @@ export function parseWhatsAppMessageDeterministic(rawText: string): ParsedProduc
         consumedLines.add(i);
         continue;
       }
+    }
+
+    // Leading-quantity variation lines:
+    // e.g. "8 und dourado tamanho 20", "21 und dourado número 19", "6 und cor prata número 19", "5 und azul"
+    const leadingQtyVars = tryParseLeadingQtyVariationLine(line);
+    if (leadingQtyVars.length > 0) {
+      explicitVariations.push(...leadingQtyVars);
+      consumedLines.add(i);
+      continue;
     }
 
     // Check bullet/matrix variation lines:
@@ -561,7 +572,96 @@ function cleanProductName(rawLine: string): string {
   if (cleaned.length > 120) {
     cleaned = cleaned.slice(0, 120).trim();
   }
-  return cleaned;
+  return cleaned.toUpperCase();
+}
+
+function tryParseLeadingQtyVariationLine(line: string): ParsedVariation[] {
+  const m = line.match(/^(-?\d+)\s*(?:und?s?|unid(?:ade)?s?|p[çc]s?|pe[çc]as?)\.?\s*(?:[-–:]\s*)?(.+)$/i);
+  if (!m?.[1] || !m[2]) return [];
+  const qty = Number(m[1]);
+  if (!Number.isFinite(qty)) return [];
+
+  let rest = m[2].trim();
+  // Strip optional leading "cor "
+  rest = rest.replace(/^cor\s*[:\-]?\s+/i, '').trim();
+  if (!rest) return [];
+
+  // Check for explicit size/number suffix: "dourado tamanho 20", "prata número 19", "nº 18"
+  const sizeMatch = rest.match(/^(.*?)\b(?:tamanho|tam\.?|n[úu]mero|num\.?|n[º°])\s*[:\-]?\s*([A-Za-z0-9]+)\s*$/i);
+  if (sizeMatch?.[2]) {
+    const colorPart = (sizeMatch[1] ?? '').replace(/[\s\-–:,;]+$/, '').replace(/^cor\s*[:\-]?\s+/i, '').trim();
+    const sizeVal = normalizeAsciiUpper(sizeMatch[2]);
+    if (colorPart) {
+      const attrs = { COR: normalizeColorName(colorPart), TAMANHO: sizeVal };
+      const disp = formatVariationDisplay(attrs);
+      return [
+        {
+          attributes: attrs,
+          attributeName: disp.attributeName,
+          attributeValue: disp.attributeValue,
+          quantity: qty,
+          price: null,
+          costPrice: null,
+        },
+      ];
+    }
+    return [
+      {
+        attributes: { TAMANHO: sizeVal },
+        attributeName: 'TAMANHO',
+        attributeValue: sizeVal,
+        quantity: qty,
+        price: null,
+        costPrice: null,
+      },
+    ];
+  }
+
+  // Check "<Color> <Size>" without keyword (e.g. "Preta P")
+  const colorMatch = matchLeadingColor(rest);
+  if (colorMatch && colorMatch.rest && isSizeToken(colorMatch.rest)) {
+    const sizeVal = normalizeAsciiUpper(colorMatch.rest);
+    const attrs = { COR: colorMatch.color, TAMANHO: sizeVal };
+    const disp = formatVariationDisplay(attrs);
+    return [
+      {
+        attributes: attrs,
+        attributeName: disp.attributeName,
+        attributeValue: disp.attributeValue,
+        quantity: qty,
+        price: null,
+        costPrice: null,
+      },
+    ];
+  }
+
+  // Pure size (e.g. "10 und GG")
+  if (isSizeToken(rest)) {
+    const sizeVal = normalizeAsciiUpper(rest);
+    return [
+      {
+        attributes: { TAMANHO: sizeVal },
+        attributeName: 'TAMANHO',
+        attributeValue: sizeVal,
+        quantity: qty,
+        price: null,
+        costPrice: null,
+      },
+    ];
+  }
+
+  // Pure color/variant label (e.g. "8 und dourado")
+  const colorLabel = normalizeColorName(rest);
+  return [
+    {
+      attributes: { COR: colorLabel },
+      attributeName: 'COR',
+      attributeValue: colorLabel,
+      quantity: qty,
+      price: null,
+      costPrice: null,
+    },
+  ];
 }
 
 function parseLabeledListWithOptionalQty(
