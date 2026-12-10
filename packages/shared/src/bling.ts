@@ -93,7 +93,7 @@ export const BlingProductListTipoSchema = z.enum(['T', 'P', 'S', 'E', 'PS', 'C',
 export type BlingProductListTipo = z.infer<typeof BlingProductListTipoSchema>;
 
 export const BlingIdRefSchema = z.object({
-  id: z.number().int().positive(),
+  id: z.number().int().min(0),
 });
 export type BlingIdRef = z.infer<typeof BlingIdRefSchema>;
 
@@ -124,7 +124,7 @@ export const BlingTributacaoSchema = z.object({
   valorPisFixo: z.number().optional(),
   valorCofinsFixo: z.number().optional(),
   dadosAdicionais: z.string().optional(),
-  grupoProduto: BlingIdRefSchema.optional(),
+  grupoProduto: BlingIdRefSchema.nullable().optional(),
 });
 export type BlingTributacao = z.infer<typeof BlingTributacaoSchema>;
 
@@ -160,7 +160,7 @@ export type BlingProductMediaRequest = z.infer<typeof BlingProductMediaRequestSc
 
 export const BlingProductListItemSchema = z.object({
   id: z.number().int().positive(),
-  idProdutoPai: z.number().int().positive().nullable().optional(),
+  idProdutoPai: z.number().int().min(0).nullable().optional(),
   nome: z.string(),
   codigo: z.string().nullable().optional(),
   preco: z.number().optional(),
@@ -188,7 +188,7 @@ export const BlingVariationInfoResponseSchema = z.object({
   ordem: z.number().int().optional(),
   produtoPai: z
     .object({
-      id: z.number().int().positive().optional(),
+      id: z.number().int().min(0).optional(),
       cloneInfo: z.boolean().optional(),
     })
     .optional(),
