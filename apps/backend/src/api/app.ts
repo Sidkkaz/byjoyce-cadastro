@@ -1356,9 +1356,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
     return reply.code(200).send(authData);
   });
 
-  app.get<{
-    Querystring: { code?: string; state?: string; error?: string; error_description?: string };
-  }>('/api/v1/oauth/bling/callback', async (req, reply) => {
+  const handleBlingOAuthCallback = async (
+    query: { code?: string; state?: string; error?: string; error_description?: string },
+    correlationId: string,
+    reqLog: FastifyRequest['log'],
+    reply: FastifyReply,
+  ) => {
     const firstOrigin = env.WEB_ORIGIN.split(',')[0]?.trim().replace(/\/+$/, '');
     const webOrigin =
       firstOrigin && firstOrigin !== '*'
@@ -1367,20 +1370,38 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
     try {
       await blingOAuth.handleCallback(
         {
-          code: req.query.code,
-          state: req.query.state,
-          error: req.query.error,
-          errorDescription: req.query.error_description,
+          code: query.code,
+          state: query.state,
+          error: query.error,
+          errorDescription: query.error_description,
         },
-        { correlationId: req.correlationId },
+        { correlationId },
       );
       return reply.redirect(`${webOrigin}/?oauth=connected`);
     } catch (err) {
       metrics.inc('authErrors');
       const reason = err instanceof BlingApiError ? err.blingType : 'oauth_callback_failed';
-      req.log.error({ err, correlationId: req.correlationId, reason }, 'Bling OAuth callback failed');
+      reqLog.error({ err, correlationId, reason }, 'Bling OAuth callback failed');
       return reply.redirect(`${webOrigin}/?oauth=error&reason=${encodeURIComponent(reason)}`);
     }
+  };
+
+  app.get<{
+    Querystring: { code?: string; state?: string; error?: string; error_description?: string };
+  }>('/api/v1/oauth/bling/callback', async (req, reply) => {
+    return handleBlingOAuthCallback(req.query, req.correlationId, req.log, reply);
+  });
+
+  app.get<{
+    Querystring: { code?: string; state?: string; error?: string; error_description?: string };
+  }>('/oauth/callback', async (req, reply) => {
+    return handleBlingOAuthCallback(req.query, req.correlationId, req.log, reply);
+  });
+
+  app.get<{
+    Querystring: { code?: string; state?: string; error?: string; error_description?: string };
+  }>('/callback', async (req, reply) => {
+    return handleBlingOAuthCallback(req.query, req.correlationId, req.log, reply);
   });
 
   app.post('/api/v1/oauth/bling/disconnect', { preHandler: requireOperator }, async (req, reply) => {
@@ -1402,7 +1423,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
 
   const webDistDir = resolveWebDistDir(env);
   if (webDistDir) {
-    app.setNotFoundHandler((req, reply) => {
+    app.setNotFoundHandler(async (req, reply) => {
       if (req.url.startsWith('/api/')) {
         return sendError(
           reply,
@@ -1417,7 +1438,21 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
         return reply.code(404).send();
       }
 
-      const urlPath = req.url.split('?')[0] || '/';
+      const parsedUrl = new URL(req.url, 'http://localhost');
+      const urlPath = parsedUrl.pathname || '/';
+      const cbState = parsedUrl.searchParams.get('state') ?? undefined;
+      const cbCode = parsedUrl.searchParams.get('code') ?? undefined;
+      const cbError = parsedUrl.searchParams.get('error') ?? undefined;
+      const cbErrorDesc = parsedUrl.searchParams.get('error_description') ?? undefined;
+      if (urlPath === '/' && cbState && (cbCode || cbError)) {
+        return handleBlingOAuthCallback(
+          { code: cbCode, state: cbState, error: cbError, error_description: cbErrorDesc },
+          req.correlationId,
+          req.log,
+          reply,
+        );
+      }
+
       const safeRelPath = path.normalize(urlPath).replace(/^(\.\.(\/|\\|$))+/, '');
       let targetFile = path.join(webDistDir, safeRelPath === '/' ? 'index.html' : safeRelPath);
 
