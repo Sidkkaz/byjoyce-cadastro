@@ -8,6 +8,7 @@
   },
   "workspaces": [
     "packages/shared",
+    "packages/mcp",
     "apps/backend",
     "apps/web"
   ],
