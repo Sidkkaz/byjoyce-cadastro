@@ -1,0 +1,568 @@
+openapi: 3.0.3
+info:
+  title: Byjoyce Cadastro Internal API
+  version: 1.0.0
+  description: >
+    API REST interna do sistema Byjoyce Cadastro para ingestão assinada via n8n/WhatsApp,
+    revisão humana de rascunhos, aprovação/commit no Bling API v3, OAuth2 e auditoria.
+servers:
+  - url: http://localhost:3001
+    description: Ambiente local de desenvolvimento
+
+tags:
+  - name: Health
+  - name: Ingest
+  - name: Auth
+  - name: Drafts
+  - name: Operations
+  - name: BlingOAuth
+  - name: Deposits
+
+components:
+  securitySchemes:
+    operatorCookie:
+      type: apiKey
+      in: cookie
+      name: byjoyce_session
+    webhookHmac:
+      type: apiKey
+      in: header
+      name: X-Webhook-Signature
+      description: "sha256=<hex(HMAC_SHA256(secret, `${X-Webhook-Timestamp}.${X-Webhook-Nonce}.${rawBody}`))>"
+
+  schemas:
+    OperationState:
+      type: string
+      enum:
+        - RECEIVED
+        - PARSING
+        - DRAFT_READY
+        - NEEDS_REVIEW
+        - APPROVED
+        - COMMITTING
+        - PRODUCTS_CREATED
+        - STOCK_SYNCING
+        - STOCK_VERIFYING
+        - COMPLETED
+        - FAILED
+        - PARTIAL_SUCCESS
+        - CANCELLED
+        - EXPIRED
+        - NEEDS_MANUAL_INTERVENTION
+
+    ApiErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, correlationId, retryable]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            correlationId: { type: string }
+            retryable: { type: boolean }
+            details: {}
+
+    WhatsAppIngestRequest:
+      type: object
+      required: [event, instance, messageId, remoteJid, messageType, messageTimestamp, rawText]
+      properties:
+        event: { type: string, example: messages.upsert }
+        instance: { type: string, example: byjoyce-whatsapp }
+        messageId: { type: string }
+        remoteJid: { type: string, example: 5511999999999@s.whatsapp.net }
+        senderName: { type: string, nullable: true }
+        messageType: { type: string, example: imageMessage }
+        messageTimestamp: { type: integer }
+        rawText: { type: string }
+        media:
+          type: array
+          items:
+            type: object
+            properties:
+              url: { type: string, format: uri }
+              mimetype: { type: string }
+              caption: { type: string }
+              sha256: { type: string }
+              fileLength: { type: integer }
+              source: { type: string, enum: [whatsapp, external_url] }
+        idempotencyKey: { type: string }
+        n8nExecutionId: { type: string }
+
+    WhatsAppIngestResponse:
+      type: object
+      required: [ok, deduplicated, operationId, draftId, state, correlationId]
+      properties:
+        ok: { type: boolean, enum: [true] }
+        deduplicated: { type: boolean }
+        operationId: { type: string }
+        draftId: { type: string, nullable: true }
+        state: { $ref: '#/components/schemas/OperationState' }
+        correlationId: { type: string }
+
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username: { type: string }
+        password: { type: string, format: password }
+
+    LoginResponse:
+      type: object
+      required: [ok, user, csrfToken, expiresAt]
+      properties:
+        ok: { type: boolean, enum: [true] }
+        user:
+          type: object
+          required: [username, role]
+          properties:
+            username: { type: string }
+            role: { type: string, enum: [admin, operator] }
+        csrfToken: { type: string }
+        expiresAt: { type: string, format: date-time }
+
+    PatchDraftRequest:
+      type: object
+      required: [expectedVersion]
+      properties:
+        expectedVersion: { type: integer, minimum: 1 }
+        name: { type: string }
+        sku: { type: string }
+        skuPrefix: { type: string }
+        productFormat: { type: string, enum: [S, V] }
+        price: { type: number, minimum: 0 }
+        costPrice: { type: number, minimum: 0 }
+        quantity: { type: integer, minimum: 0 }
+        netWeightKg: { type: number, nullable: true }
+        grossWeightKg: { type: number, nullable: true }
+        ncm: { type: string, nullable: true }
+        cest: { type: string, nullable: true }
+        origin: { type: integer, minimum: 0, maximum: 8, nullable: true }
+        depositId: { type: integer, nullable: true }
+        variations:
+          type: array
+          items:
+            type: object
+            required: [sku, attributeName, attributeValue, quantity, price, costPrice]
+            properties:
+              id: { type: string }
+              sku: { type: string }
+              attributeName: { type: string, default: COR }
+              attributeValue: { type: string }
+              quantity: { type: integer, minimum: 0 }
+              price: { type: number, minimum: 0 }
+              costPrice: { type: number, minimum: 0 }
+              cloneParentInfo: { type: boolean, default: true }
+
+    ApproveDraftRequest:
+      type: object
+      required: [expectedVersion]
+      properties:
+        expectedVersion: { type: integer, minimum: 1 }
+        expectedDraftHash: { type: string }
+        depositId: { type: integer, minimum: 1 }
+        notes: { type: string, maxLength: 500 }
+
+paths:
+  /api/v1/health:
+    get:
+      tags: [Health]
+      summary: Liveness probe
+      responses:
+        '200':
+          description: Processo saudável
+
+  /api/v1/ready:
+    get:
+      tags: [Health]
+      summary: Readiness probe (SQLite, Redis, Bling OAuth)
+      responses:
+        '200':
+          description: Dependências prontas
+        '503':
+          description: Dependência crítica indisponível
+
+  /api/v1/ingest/whatsapp:
+    post:
+      tags: [Ingest]
+      summary: Ingestão assinada de mensagem WhatsApp encaminhada pelo n8n
+      security:
+        - webhookHmac: []
+      parameters:
+        - name: X-Webhook-Timestamp
+          in: header
+          required: true
+          schema: { type: string }
+        - name: X-Webhook-Nonce
+          in: header
+          required: true
+          schema: { type: string }
+        - name: X-Webhook-Signature
+          in: header
+          required: true
+          schema: { type: string }
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WhatsAppIngestRequest' }
+      responses:
+        '200':
+          description: Mensagem aceita (ou deduplicada com segurança) e convertida em rascunho
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WhatsAppIngestResponse' }
+        '400':
+          description: Payload inválido
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiErrorResponse' }
+        '401':
+          description: Assinatura HMAC inválida, expirada ou replay detectado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiErrorResponse' }
+
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      summary: Autenticação do operador no painel web
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200':
+          description: Sessão iniciada (Set-Cookie HttpOnly)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoginResponse' }
+        '401':
+          description: Credenciais inválidas
+
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Encerra sessão do operador
+      security:
+        - operatorCookie: []
+      responses:
+        '200':
+          description: Sessão encerrada
+
+  /api/v1/auth/me:
+    get:
+      tags: [Auth]
+      summary: Retorna operador autenticado
+      security:
+        - operatorCookie: []
+      responses:
+        '200':
+          description: Operador autenticado
+        '401':
+          description: Não autenticado
+
+  /api/v1/drafts:
+    get:
+      tags: [Drafts]
+      summary: Lista rascunhos paginados com filtros
+      security:
+        - operatorCookie: []
+      parameters:
+        - name: state
+          in: query
+          schema: { $ref: '#/components/schemas/OperationState' }
+        - name: search
+          in: query
+          schema: { type: string }
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, default: 20 }
+      responses:
+        '200':
+          description: Lista paginada de rascunhos
+
+  /api/v1/drafts/{id}:
+    get:
+      tags: [Drafts]
+      summary: Obtém detalhes completos de um rascunho e validações
+      security:
+        - operatorCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Rascunho encontrado
+        '404':
+          description: Rascunho não encontrado
+    patch:
+      tags: [Drafts]
+      summary: Atualiza campos do rascunho com optimistic locking
+      security:
+        - operatorCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PatchDraftRequest' }
+      responses:
+        '200':
+          description: Rascunho atualizado e revalidado
+        '409':
+          description: Conflito de versão ou estado não editável
+
+  /api/v1/drafts/{id}/validate:
+    post:
+      tags: [Drafts]
+      summary: Executa revalidação completa no servidor e retorna draftHash atualizado
+      security:
+        - operatorCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Resultado da validação (blockingIssues, warnings, pendingFields, draftHash)
+
+  /api/v1/drafts/{id}/recalculate-sku:
+    post:
+      tags: [Drafts]
+      summary: Reescaneia catálogo Bling e recalcula SKU pai e variações
+      security:
+        - operatorCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: SKUs recalculados e reservados
+
+  /api/v1/drafts/{id}/approve-and-send:
+    post:
+      tags: [Drafts]
+      summary: Aprova o rascunho e executa commit no Bling API v3 (produto + estoque + verificação)
+      security:
+        - operatorCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: X-CSRF-Token
+          in: header
+          required: true
+          schema: { type: string }
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ApproveDraftRequest' }
+      responses:
+        '200':
+          description: Commit concluído ou em estado parcial/reconciliável reportado no corpo
+        '409':
+          description: Conflito de versão/hash, lock ativo ou SKU já existente no Bling
+        '422':
+          description: Rascunho possui erros bloqueantes de validação
+
+  /api/v1/drafts/{id}/approve:
+    post:
+      tags: [Drafts]
+      summary: Alias de /api/v1/drafts/{id}/approve-and-send
+      security:
+        - operatorCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ApproveDraftRequest' }
+      responses:
+        '200':
+          description: Mesmo retorno de /approve-and-send
+
+  /api/v1/drafts/{id}/cancel:
+    post:
+      tags: [Drafts]
+      summary: Cancela rascunho e libera reservas temporárias de SKU
+      security:
+        - operatorCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Rascunho cancelado
+
+  /api/v1/operations:
+    get:
+      tags: [Operations]
+      summary: Lista operações registradas
+      security:
+        - operatorCookie: []
+      responses:
+        '200':
+          description: Lista paginada de operações
+
+  /api/v1/operations/{id}:
+    get:
+      tags: [Operations]
+      summary: Obtém operação, rascunho associado e trilha de auditoria completa
+      security:
+        - operatorCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Detalhes da operação e eventos de auditoria
+
+  /api/v1/operations/{id}/audit:
+    get:
+      tags: [Operations]
+      summary: Lista trilha de auditoria append-only de uma operação
+      security:
+        - operatorCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Lista ordenada de eventos de auditoria
+
+  /api/v1/operations/{id}/resume:
+    post:
+      tags: [Operations]
+      summary: Retoma passos pendentes de uma operação em FAILED ou PARTIAL_SUCCESS sem duplicar criações (alias de /retry)
+      security:
+        - operatorCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Operação retomada com segurança
+
+  /api/v1/operations/{id}/retry:
+    post:
+      tags: [Operations]
+      summary: Alias de /api/v1/operations/{id}/resume
+      security:
+        - operatorCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Operação reprocessada com segurança
+
+  /api/v1/operations/{id}/reconcile:
+    post:
+      tags: [Operations]
+      summary: Consulta estado real no Bling (produtos e saldos) e reconcilia a operação
+      security:
+        - operatorCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Resultado da reconciliação
+
+  /api/v1/oauth/bling/status:
+    get:
+      tags: [BlingOAuth]
+      summary: Status da conexão OAuth2 com o Bling API v3
+      security:
+        - operatorCookie: []
+      responses:
+        '200':
+          description: Metadados de conexão (nunca retorna tokens)
+
+  /api/v1/oauth/bling/authorize:
+    get:
+      tags: [BlingOAuth]
+      summary: Gera URL de autorização OAuth2 do Bling com state anti-CSRF
+      security:
+        - operatorCookie: []
+      responses:
+        '200':
+          description: URL de redirecionamento e state
+
+  /api/v1/oauth/bling/callback:
+    get:
+      tags: [BlingOAuth]
+      summary: Callback OAuth2 do Bling (troca authorization_code por tokens cifrados)
+      parameters:
+        - name: code
+          in: query
+          required: true
+          schema: { type: string }
+        - name: state
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '302':
+          description: Redireciona para o painel web com status da conexão
+
+  /api/v1/oauth/bling/disconnect:
+    post:
+      tags: [BlingOAuth]
+      summary: Remove tokens Bling armazenados localmente
+      security:
+        - operatorCookie: []
+      responses:
+        '200':
+          description: Conexão Bling removida
+
+  /api/v1/deposits:
+    get:
+      tags: [Deposits]
+      summary: Lista depósitos ativos no Bling para seleção de estoque
+      security:
+        - operatorCookie: []
+      responses:
+        '200':
+          description: Lista de depósitos do Bling

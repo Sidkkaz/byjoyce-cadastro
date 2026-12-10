@@ -1,0 +1,286 @@
+{
+  "name": "Byjoyce Cadastro - Evolution API para Backend",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "evolution-byjoyce",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0001-4000-8000-000000000001",
+      "name": "Webhook Evolution API",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [0, 240],
+      "webhookId": "byjoyce-evolution-ingest-v1",
+      "notes": "Recebe eventos da Evolution API v2. Nenhuma regra de negocio, SKU ou chamada ao Bling deve existir neste workflow."
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\n\nconst input = $input.first().json;\nconst body = input.body ?? input;\nconst rawHeaders = input.headers ?? {};\nconst headers = {};\nfor (const [k, v] of Object.entries(rawHeaders)) {\n  headers[k.toLowerCase()] = v;\n}\n\nconst correlationId = String(headers['x-correlation-id'] || crypto.randomUUID());\n\n// Optional incoming webhook authentication against spoofed Evolution events\nconst expectedWebhookSecret = String($env.BYJOYCE_EVOLUTION_WEBHOOK_SECRET || '').trim();\nlet authRejected = false;\nlet ignoreReason = null;\nif (expectedWebhookSecret) {\n  const providedSecret = String(headers['apikey'] || headers['x-evolution-secret'] || '').trim();\n  const a = Buffer.from(providedSecret, 'utf8');\n  const b = Buffer.from(expectedWebhookSecret, 'utf8');\n  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {\n    authRejected = true;\n    ignoreReason = 'Webhook Evolution nao autorizado (header apikey / x-evolution-secret invalido).';\n  }\n}\n\nconst event = String(body?.event || '').trim();\nconst instance = String(body?.instance || '').trim();\nconst key = body?.data?.key ?? {};\nconst remoteJid = String(key?.remoteJid || '').trim();\nconst fromMe = Boolean(key?.fromMe);\nconst messageId = String(key?.id || '').trim();\nconst pushName = body?.data?.pushName ? String(body.data.pushName).trim() : null;\nconst messageType = String(body?.data?.messageType || '').trim();\nconst rawTs = Number(body?.data?.messageTimestamp || Math.floor(Date.now() / 1000));\nconst messageTimestamp = Number.isFinite(rawTs) && rawTs > 0 ? Math.floor(rawTs) : Math.floor(Date.now() / 1000);\n\nconst msg = body?.data?.message ?? {};\nconst imageMsg = msg?.imageMessage ?? null;\nconst docMsg = msg?.documentMessage ?? null;\nconst rawText = String(\n  imageMsg?.caption ||\n  docMsg?.caption ||\n  msg?.conversation ||\n  msg?.extendedTextMessage?.text ||\n  ''\n).trim();\n\n// Optional environment-based allowlists (no secrets hardcoded)\nconst allowedInstance = String($env.BYJOYCE_EVOLUTION_INSTANCE || '').trim();\nconst allowedSendersRaw = String($env.BYJOYCE_ALLOWED_SENDERS || '').trim();\nconst allowedSenders = allowedSendersRaw\n  ? allowedSendersRaw.split(',').map(s => s.trim()).filter(Boolean)\n  : [];\n\nif (!authRejected) {\n  if (event !== 'messages.upsert') {\n    ignoreReason = `Evento ignorado: ${event || 'desconhecido'}`;\n  } else if (fromMe) {\n    ignoreReason = 'Mensagem enviada pela propria conta (fromMe=true).';\n  } else if (!remoteJid || remoteJid.endsWith('@g.us') || remoteJid === 'status@broadcast') {\n    ignoreReason = 'Mensagem de grupo ou broadcast ignorada.';\n  } else if (allowedInstance && instance !== allowedInstance) {\n    ignoreReason = `Instancia nao autorizada: ${instance}`;\n  } else if (allowedSenders.length > 0 && !allowedSenders.includes(remoteJid)) {\n    ignoreReason = `Remetente nao autorizado: ${remoteJid}`;\n  } else if (!messageId) {\n    ignoreReason = 'Mensagem sem key.id valido.';\n  } else if (!rawText) {\n    ignoreReason = 'Mensagem sem texto ou legenda.';\n  }\n}\n\nconst media = [];\nif (imageMsg) {\n  const mediaItem = { source: 'whatsapp' };\n  if (typeof imageMsg.url === 'string' && /^https?:\\/\\//i.test(imageMsg.url)) {\n    mediaItem.url = imageMsg.url;\n  }\n  if (imageMsg.mimetype) mediaItem.mimetype = String(imageMsg.mimetype);\n  if (imageMsg.caption) mediaItem.caption = String(imageMsg.caption);\n  if (imageMsg.fileSha256) mediaItem.sha256 = String(imageMsg.fileSha256);\n  if (imageMsg.fileLength) {\n    const len = Number(imageMsg.fileLength);\n    if (Number.isFinite(len) && len >= 0) mediaItem.fileLength = Math.floor(len);\n  }\n  media.push(mediaItem);\n}\n\nconst payload = {\n  event,\n  instance,\n  messageId,\n  remoteJid,\n  senderName: pushName,\n  messageType: messageType || 'unknown',\n  messageTimestamp,\n  rawText,\n  media,\n  idempotencyKey: `whatsapp:${instance}:${messageId}`,\n  n8nExecutionId: String($execution?.id || ''),\n};\n\nconst rawBody = JSON.stringify(payload);\nconst webhookTimestamp = String(Math.floor(Date.now() / 1000));\nconst webhookNonce = crypto.randomBytes(16).toString('hex');\nconst hmacSecret = String($env.BYJOYCE_INGEST_HMAC_SECRET || '');\n\nlet signature = '';\nif (!authRejected && !ignoreReason) {\n  if (!hmacSecret) {\n    throw new Error('BYJOYCE_INGEST_HMAC_SECRET nao configurado no ambiente do n8n.');\n  }\n  const signingInput = `${webhookTimestamp}.${webhookNonce}.${rawBody}`;\n  signature = 'sha256=' + crypto.createHmac('sha256', hmacSecret).update(signingInput, 'utf8').digest('hex');\n}\n\nreturn [{\n  json: {\n    authRejected,\n    shouldForward: !authRejected && !ignoreReason,\n    ignoreReason,\n    event,\n    instance,\n    messageId,\n    remoteJid,\n    messageType,\n    correlationId,\n    webhookTimestamp,\n    webhookNonce,\n    signature,\n    rawBody,\n    payload,\n  },\n}];"
+      },
+      "id": "a1b2c3d4-0002-4000-8000-000000000002",
+      "name": "Validar, Normalizar e Assinar HMAC",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 240],
+      "notes": "Valida segredo opcional do webhook Evolution (BYJOYCE_EVOLUTION_WEBHOOK_SECRET via apikey/x-evolution-secret), filtra eventos nao elegiveis, normaliza o DTO WhatsAppIngestRequest e gera assinatura HMAC-SHA256 com timestamp e nonce."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-auth-rejected",
+              "leftValue": "={{ $json.authRejected }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-0008-4000-8000-000000000008",
+      "name": "Webhook Rejeitado?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [460, 240]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: 'unauthorized_webhook', reason: $json.ignoreReason, correlationId: $json.correlationId }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "a1b2c3d4-0009-4000-8000-000000000009",
+      "name": "Responder 401 Nao Autorizado",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [700, 420]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-should-forward",
+              "leftValue": "={{ $json.shouldForward }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-0003-4000-8000-000000000003",
+      "name": "Encaminhar ao Backend?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [700, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.BYJOYCE_BACKEND_URL || 'http://host.docker.internal:3001').replace(/\\/$/, '') }}/api/v1/ingest/whatsapp",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Webhook-Timestamp",
+              "value": "={{ $json.webhookTimestamp }}"
+            },
+            {
+              "name": "X-Webhook-Nonce",
+              "value": "={{ $json.webhookNonce }}"
+            },
+            {
+              "name": "X-Webhook-Signature",
+              "value": "={{ $json.signature }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $json.correlationId }}"
+            },
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ $json.payload.idempotencyKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.rawBody }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "a1b2c3d4-0004-4000-8000-000000000004",
+      "name": "POST Backend Ingest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [960, 120],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput",
+      "notes": "Envia payload assinado exatamente como rawBody para /api/v1/ingest/whatsapp com timeout 15s e 3 tentativas."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, forwarded: true, deduplicated: Boolean($json.deduplicated), operationId: $json.operationId || null, draftId: $json.draftId || null, state: $json.state || null, correlationId: $json.correlationId || $('Validar, Normalizar e Assinar HMAC').first().json.correlationId }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "a1b2c3d4-0005-4000-8000-000000000005",
+      "name": "Responder 200 Aceito",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1220, 40]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: 'backend_ingest_failed', correlationId: $('Validar, Normalizar e Assinar HMAC').first().json.correlationId, messageId: $('Validar, Normalizar e Assinar HMAC').first().json.messageId, detail: $json.error?.message || $json.message || 'Falha ao encaminhar mensagem para o backend.' }) }}",
+        "options": {
+          "responseCode": 502
+        }
+      },
+      "id": "a1b2c3d4-0006-4000-8000-000000000006",
+      "name": "Responder 502 Erro Backend",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1220, 200]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, ignored: true, event: $json.event, messageType: $json.messageType, reason: $json.ignoreReason, correlationId: $json.correlationId }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "a1b2c3d4-0007-4000-8000-000000000007",
+      "name": "Responder 200 Ignorado",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [960, 320]
+    }
+  ],
+  "connections": {
+    "Webhook Evolution API": {
+      "main": [
+        [
+          {
+            "node": "Validar, Normalizar e Assinar HMAC",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validar, Normalizar e Assinar HMAC": {
+      "main": [
+        [
+          {
+            "node": "Webhook Rejeitado?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Rejeitado?": {
+      "main": [
+        [
+          {
+            "node": "Responder 401 Nao Autorizado",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Encaminhar ao Backend?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Encaminhar ao Backend?": {
+      "main": [
+        [
+          {
+            "node": "POST Backend Ingest",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Responder 200 Ignorado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST Backend Ingest": {
+      "main": [
+        [
+          {
+            "node": "Responder 200 Aceito",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Responder 502 Erro Backend",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "America/Sao_Paulo",
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "name": "byjoyce-cadastro",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Byjoyce Cadastro — Automacao segura de cadastro de produtos WhatsApp -> n8n -> Backend -> Revisao Humana -> Bling API v3",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "workspaces": [
+    "packages/shared",
+    "apps/backend",
+    "apps/web"
+  ],
+  "scripts": {
+    "build:shared": "npm --workspace=@byjoyce/shared run build",
+    "build:backend": "npm --workspace=@byjoyce/backend run build",
+    "build:web": "npm --workspace=@byjoyce/web run build",
+    "build": "npm run build:shared && npm run build:backend && npm run build:web",
+    "typecheck:shared": "npm --workspace=@byjoyce/shared run typecheck",
+    "typecheck:backend": "npm --workspace=@byjoyce/backend run typecheck",
+    "typecheck:web": "npm --workspace=@byjoyce/web run typecheck",
+    "typecheck": "npm run typecheck:shared && npm run typecheck:backend && npm run typecheck:web",
+    "test:shared": "npm --workspace=@byjoyce/shared run test",
+    "test:backend": "npm --workspace=@byjoyce/backend run test",
+    "test:web": "npm --workspace=@byjoyce/web run test",
+    "test": "npm run test:shared && npm run test:backend",
+    "dev:backend": "npm --workspace=@byjoyce/backend run dev",
+    "dev:web": "npm --workspace=@byjoyce/web run dev"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2"
+  }
+}

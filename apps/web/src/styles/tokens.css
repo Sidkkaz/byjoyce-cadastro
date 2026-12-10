@@ -1,0 +1,72 @@
+:root {
+  /* Surfaces */
+  --bg-canvas: #f7f6f3;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f2f0eb;
+  --bg-hover: #faf9f6;
+  --bg-inset: #eeece6;
+
+  /* Borders */
+  --border-subtle: #e7e4dc;
+  --border-default: #d6d2c8;
+  --border-strong: #b8b2a6;
+
+  /* Ink */
+  --ink-primary: #181715;
+  --ink-secondary: #54504a;
+  --ink-muted: #7a746c;
+  --ink-inverse: #ffffff;
+
+  /* Brand & Action Accents */
+  --accent-primary: #1c1917;
+  --accent-primary-hover: #2f2a27;
+  --accent-approve: #0f766e;
+  --accent-approve-hover: #115e59;
+  --accent-approve-soft: #ecfdf5;
+  --accent-brand: #8c6239;
+  --accent-brand-soft: #f9f3eb;
+
+  /* Semantic States */
+  --status-success-bg: #ecfdf5;
+  --status-success-ink: #065f46;
+  --status-success-border: #a7f3d0;
+
+  --status-info-bg: #eff6ff;
+  --status-info-ink: #1e40af;
+  --status-info-border: #bfdbfe;
+
+  --status-warning-bg: #fffbeb;
+  --status-warning-ink: #92400e;
+  --status-warning-border: #fde68a;
+
+  --status-danger-bg: #fef2f2;
+  --status-danger-ink: #991b1b;
+  --status-danger-border: #fecaca;
+
+  --status-neutral-bg: #f3f2ef;
+  --status-neutral-ink: #47443f;
+  --status-neutral-border: #dedbd3;
+
+  /* Inheritance Pills */
+  --origin-inherited-bg: #f1f5f9;
+  --origin-inherited-ink: #475569;
+  --origin-overridden-bg: #fef3c7;
+  --origin-overridden-ink: #92400e;
+  --origin-pending-bg: #fee2e2;
+  --origin-pending-ink: #991b1b;
+
+  /* Typography */
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Spacing & Radii */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 9999px;
+
+  /* Shadows */
+  --shadow-xs: 0 1px 2px rgba(24, 23, 21, 0.04);
+  --shadow-sm: 0 2px 6px rgba(24, 23, 21, 0.06);
+  --shadow-lg: 0 18px 48px rgba(24, 23, 21, 0.16);
+}
