@@ -1,37 +1,39 @@
-import type { DraftSummary, OperationState } from '@byjoyce/shared';
+import type { BlingOAuthStatusResponse, DraftSummary, OperationState } from '@byjoyce/shared';
 import {
   AlertCircle,
-  AlertTriangle,
   ArrowRight,
+  Ban,
   CheckCircle2,
   Inbox,
-  Layers,
   RefreshCw,
   Search,
+  Send,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiClientError, apiClient } from '../api/client';
 import { formatBRL, formatDateTime } from '../lib/format';
-import { ConfidenceBadge, OperationStateBadge } from './StatusBadge';
+import { BatchSendModal } from './BatchSendModal';
+import { OperationStateBadge } from './StatusBadge';
 
 interface DraftListViewProps {
+  blingStatus?: BlingOAuthStatusResponse | null;
   onOpenDraft: (draftId: string) => void;
   onOpenOperation: (operationId: string) => void;
 }
 
 const STATUS_FILTERS: ReadonlyArray<{ label: string; value: OperationState | 'ALL' }> = [
   { label: 'Todos', value: 'ALL' },
-  { label: 'Revisão pendente', value: 'NEEDS_REVIEW' },
-  { label: 'Pronto p/ revisão', value: 'DRAFT_READY' },
-  { label: 'Enviando', value: 'COMMITTING' },
+  { label: 'Revisão', value: 'NEEDS_REVIEW' },
+  { label: 'Prontos', value: 'DRAFT_READY' },
   { label: 'Publicados', value: 'COMPLETED' },
-  { label: 'Sucesso parcial', value: 'PARTIAL_SUCCESS' },
-  { label: 'Falhou', value: 'FAILED' },
-  { label: 'Intervenção manual', value: 'NEEDS_MANUAL_INTERVENTION' },
+  { label: 'Parcial', value: 'PARTIAL_SUCCESS' },
+  { label: 'Falhos', value: 'FAILED' },
   { label: 'Cancelados', value: 'CANCELLED' },
 ];
 
-function renderLastOperationResult(item: DraftSummary, onOpenOperation: (id: string) => void) {
+const SELECTABLE_FOR_BATCH = new Set<OperationState>(['NEEDS_REVIEW', 'DRAFT_READY']);
+
+function renderOperationAction(item: DraftSummary, onOpenOperation: (id: string) => void) {
   if (item.blingParentProductId) {
     return (
       <button
@@ -42,10 +44,9 @@ function renderLastOperationResult(item: DraftSummary, onOpenOperation: (id: str
           e.stopPropagation();
           onOpenOperation(item.operationId);
         }}
-        title="Ver resultado e trilha de auditoria"
       >
-        <CheckCircle2 size={13} />
-        Bling #{item.blingParentProductId}
+        <CheckCircle2 size={12} />
+        #{item.blingParentProductId}
       </button>
     );
   }
@@ -64,58 +65,31 @@ function renderLastOperationResult(item: DraftSummary, onOpenOperation: (id: str
           onOpenOperation(item.operationId);
         }}
       >
-        Ver falha / retomar
-      </button>
-    );
-  }
-
-  if (
-    item.state === 'APPROVED' ||
-    item.state === 'COMMITTING' ||
-    item.state === 'PRODUCTS_CREATED' ||
-    item.state === 'STOCK_SYNCING' ||
-    item.state === 'STOCK_VERIFYING'
-  ) {
-    return (
-      <button
-        type="button"
-        className="btn btn-xs"
-        onClick={(e) => {
-          e.stopPropagation();
-          onOpenOperation(item.operationId);
-        }}
-      >
-        Acompanhar envio
+        Retomar
       </button>
     );
   }
 
   if (item.blockingIssueCount > 0) {
     return (
-      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--status-danger-ink)', fontWeight: 550 }}>
-        <AlertCircle size={13} />
+      <span style={{ fontSize: 12, color: 'var(--status-danger-ink)', fontWeight: 550 }}>
         {item.blockingIssueCount} {item.blockingIssueCount === 1 ? 'pendência' : 'pendências'}
       </span>
     );
   }
 
-  if (item.warningIssueCount > 0) {
-    return (
-      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--status-warning-ink)', fontWeight: 550 }}>
-        <AlertTriangle size={13} />
-        {item.warningIssueCount} {item.warningIssueCount === 1 ? 'alerta' : 'alertas'}
-      </span>
-    );
-  }
-
-  return <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>Aguardando aprovação</span>;
+  return <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>—</span>;
 }
 
-export function DraftListView({ onOpenDraft, onOpenOperation }: DraftListViewProps) {
+export function DraftListView({
+  blingStatus = null,
+  onOpenDraft,
+  onOpenOperation,
+}: DraftListViewProps) {
   const [items, setItems] = useState<DraftSummary[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const pageSize = 20;
+  const pageSize = 25;
 
   const [stateFilter, setStateFilter] = useState<OperationState | 'ALL'>('ALL');
   const [searchInput, setSearchInput] = useState('');
@@ -123,6 +97,10 @@ export function DraftListView({ onOpenDraft, onOpenOperation }: DraftListViewPro
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchFeedback, setBatchFeedback] = useState<string | null>(null);
+  const [showBatchModal, setShowBatchModal] = useState(false);
 
   const loadDrafts = useCallback(async () => {
     setLoading(true);
@@ -136,12 +114,16 @@ export function DraftListView({ onOpenDraft, onOpenOperation }: DraftListViewPro
       });
       setItems(res.items);
       setTotal(res.total);
+      setSelectedIds((prev) => {
+        const validIds = new Set(res.items.map((i) => i.id));
+        const next = new Set<string>();
+        for (const id of prev) {
+          if (validIds.has(id)) next.add(id);
+        }
+        return next;
+      });
     } catch (err) {
-      if (err instanceof ApiClientError) {
-        setError(err.message);
-      } else {
-        setError('Erro ao carregar rascunhos recebidos.');
-      }
+      setError(err instanceof ApiClientError ? err.message : 'Erro ao carregar rascunhos.');
     } finally {
       setLoading(false);
     }
@@ -151,38 +133,110 @@ export function DraftListView({ onOpenDraft, onOpenOperation }: DraftListViewPro
     void loadDrafts();
   }, [loadDrafts]);
 
-  // Debounce search input
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setPage(1);
       setAppliedSearch(searchInput);
-    }, 280);
+    }, 260);
     return () => window.clearTimeout(timer);
   }, [searchInput]);
+
+  const selectableItems = useMemo(
+    () => items.filter((i) => SELECTABLE_FOR_BATCH.has(i.state)),
+    [items],
+  );
+
+  const selectedItems = useMemo(
+    () => items.filter((i) => selectedIds.has(i.id)),
+    [items, selectedIds],
+  );
+
+  const allSelectableChecked =
+    selectableItems.length > 0 && selectableItems.every((i) => selectedIds.has(i.id));
+
+  const toggleSelectAll = () => {
+    if (allSelectableChecked) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(selectableItems.map((i) => i.id)));
+    }
+  };
+
+  const toggleRow = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleBatchRecalculateSku = async () => {
+    if (selectedItems.length === 0) return;
+    setBatchBusy(true);
+    setBatchFeedback(null);
+    let okCount = 0;
+    let errCount = 0;
+    for (const item of selectedItems) {
+      try {
+        await apiClient.recalculateSku(item.id, {
+          expectedVersion: item.version,
+          forceCatalogRescan: okCount === 0,
+        });
+        okCount += 1;
+      } catch {
+        errCount += 1;
+      }
+    }
+    setBatchBusy(false);
+    setBatchFeedback(
+      errCount === 0
+        ? `SKUs recalculados em ${okCount} rascunho(s).`
+        : `SKUs recalculados: ${okCount} ok, ${errCount} erro(s).`,
+    );
+    await loadDrafts();
+  };
+
+  const handleBatchCancel = async () => {
+    if (selectedItems.length === 0) return;
+    setBatchBusy(true);
+    setBatchFeedback(null);
+    let okCount = 0;
+    for (const item of selectedItems) {
+      try {
+        await apiClient.cancelDraft(item.id, {
+          expectedVersion: item.version,
+          reason: 'Cancelamento em lote pelo operador',
+        });
+        okCount += 1;
+      } catch {
+        // skip non-cancellable items
+      }
+    }
+    setSelectedIds(new Set());
+    setBatchBusy(false);
+    setBatchFeedback(`${okCount} rascunho(s) cancelado(s).`);
+    await loadDrafts();
+  };
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
   return (
     <div>
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Rascunhos Recebidos do WhatsApp</h1>
-          <p className="page-subtitle">
-            Revise dados, SKUs, variações e estoque antes de autorizar o envio ao Bling API v3.
-          </p>
-        </div>
+      <div className="page-header" style={{ marginBottom: 14 }}>
+        <h1 className="page-title">Rascunhos ({total})</h1>
         <button
           type="button"
-          className="btn"
+          className="btn btn-sm"
           onClick={() => void loadDrafts()}
           disabled={loading}
         >
-          <RefreshCw size={15} className={loading ? 'spin' : undefined} />
+          <RefreshCw size={14} className={loading ? 'spin' : undefined} />
           Atualizar
         </button>
       </div>
 
-      <div className="toolbar">
+      <div className="toolbar" style={{ marginBottom: 12 }}>
         <div className="filter-pills" role="group" aria-label="Filtrar por status">
           {STATUS_FILTERS.map((f) => (
             <button
@@ -200,11 +254,11 @@ export function DraftListView({ onOpenDraft, onOpenOperation }: DraftListViewPro
         </div>
 
         <div className="search-box">
-          <Search size={15} />
+          <Search size={14} />
           <input
             type="search"
             className="input"
-            placeholder="Buscar por produto, SKU ou remetente…"
+            placeholder="Buscar produto ou SKU…"
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             aria-label="Buscar rascunhos"
@@ -212,10 +266,60 @@ export function DraftListView({ onOpenDraft, onOpenOperation }: DraftListViewPro
         </div>
       </div>
 
+      {selectedItems.length > 0 && (
+        <div className="batch-bar">
+          <span style={{ fontSize: 13, fontWeight: 600 }}>
+            {selectedItems.length} selecionado(s)
+          </span>
+          <div className="action-group">
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={batchBusy}
+              onClick={() => void handleBatchRecalculateSku()}
+            >
+              <RefreshCw size={13} className={batchBusy ? 'spin' : undefined} />
+              Recalcular SKUs
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={batchBusy}
+              onClick={() => void handleBatchCancel()}
+            >
+              <Ban size={13} />
+              Cancelar
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-approve"
+              disabled={batchBusy}
+              onClick={() => setShowBatchModal(true)}
+            >
+              <Send size={13} />
+              Enviar Lote ao Bling
+            </button>
+          </div>
+        </div>
+      )}
+
+      {batchFeedback && (
+        <div className="banner banner-info" style={{ marginBottom: 12 }}>
+          <span>{batchFeedback}</span>
+          <button
+            type="button"
+            className="btn btn-xs btn-ghost"
+            onClick={() => setBatchFeedback(null)}
+          >
+            Fechar
+          </button>
+        </div>
+      )}
+
       {error && (
-        <div className="banner banner-danger" style={{ marginBottom: 16 }} role="alert">
+        <div className="banner banner-danger" style={{ marginBottom: 12 }} role="alert">
           <div className="banner-content">
-            <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+            <AlertCircle size={15} />
             <span>{error}</span>
           </div>
           <button type="button" className="btn btn-xs" onClick={() => void loadDrafts()}>
@@ -227,17 +331,17 @@ export function DraftListView({ onOpenDraft, onOpenOperation }: DraftListViewPro
       <div className="card">
         {loading && items.length === 0 ? (
           <div className="empty-state">
-            <RefreshCw size={22} className="spin" />
-            <p style={{ marginTop: 10 }}>Carregando rascunhos…</p>
+            <RefreshCw size={20} className="spin" />
+            <p style={{ marginTop: 8 }}>Carregando…</p>
           </div>
         ) : items.length === 0 ? (
           <div className="empty-state">
-            <Inbox size={28} />
-            <h3>Nenhum rascunho encontrado</h3>
+            <Inbox size={26} />
+            <h3>Nenhum rascunho</h3>
             <p style={{ margin: 0, fontSize: 13 }}>
               {stateFilter !== 'ALL' || appliedSearch
-                ? 'Ajuste os filtros ou a busca para visualizar outros rascunhos.'
-                : 'Assim que mensagens de cadastro chegarem do WhatsApp, elas aparecerão aqui para revisão.'}
+                ? 'Ajuste o filtro ou a busca.'
+                : 'Mensagens enviadas pelo WhatsApp aparecerão aqui.'}
             </p>
           </div>
         ) : (
@@ -246,81 +350,74 @@ export function DraftListView({ onOpenDraft, onOpenOperation }: DraftListViewPro
               <table className="data-table">
                 <thead>
                   <tr>
+                    <th style={{ width: 38 }}>
+                      <input
+                        type="checkbox"
+                        className="checkbox-input"
+                        checked={allSelectableChecked}
+                        disabled={selectableItems.length === 0}
+                        onChange={toggleSelectAll}
+                        aria-label="Selecionar todos elegíveis"
+                      />
+                    </th>
                     <th>Produto / SKU</th>
-                    <th>Variações</th>
+                    <th className="num-col">Var.</th>
                     <th className="num-col">Preço</th>
-                    <th className="num-col">Estoque total</th>
-                    <th>Recebido em</th>
+                    <th className="num-col">Estoque</th>
+                    <th>Recebido</th>
                     <th>Status</th>
-                    <th>Última operação</th>
-                    <th />
+                    <th>Bling</th>
+                    <th style={{ width: 28 }} />
                   </tr>
                 </thead>
                 <tbody>
-                  {items.map((item) => (
-                    <tr
-                      key={item.id}
-                      className="clickable"
-                      onClick={() => onOpenDraft(item.id)}
-                    >
-                      <td>
-                        <div style={{ fontWeight: 600, color: 'var(--ink-primary)' }}>
-                          {item.name}
-                        </div>
-                        <div
-                          style={{
-                            marginTop: 3,
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 8,
-                            flexWrap: 'wrap',
-                            fontSize: 12,
-                            color: 'var(--ink-muted)',
-                          }}
-                        >
-                          <span className="mono">{item.sku}</span>
-                          <ConfidenceBadge confidence={item.confidence} />
-                        </div>
-                      </td>
-                      <td>
-                        {item.productFormat === 'V' ? (
-                          <span
-                            className="tabular"
-                            style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: 550 }}
-                          >
-                            <Layers size={14} color="var(--ink-muted)" />
-                            {item.variationCount}{' '}
-                            {item.variationCount === 1 ? 'variação' : 'variações'}
-                          </span>
-                        ) : (
-                          <span style={{ color: 'var(--ink-muted)', fontSize: 12.5 }}>
-                            Simples (0)
-                          </span>
-                        )}
-                      </td>
-                      <td className="num-col tabular" style={{ fontWeight: 550 }}>
-                        {formatBRL(item.price)}
-                      </td>
-                      <td className="num-col tabular">{item.totalQuantity}</td>
-                      <td>
-                        <div className="tabular" style={{ fontSize: 13 }}>
-                          {formatDateTime(item.createdAt)}
-                        </div>
-                        {item.senderName && (
-                          <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                            {item.senderName}
+                  {items.map((item) => {
+                    const selectable = SELECTABLE_FOR_BATCH.has(item.state);
+                    const checked = selectedIds.has(item.id);
+                    return (
+                      <tr
+                        key={item.id}
+                        className="clickable"
+                        onClick={() => onOpenDraft(item.id)}
+                      >
+                        <td onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            className="checkbox-input"
+                            checked={checked}
+                            disabled={!selectable}
+                            onChange={() => toggleRow(item.id)}
+                            aria-label={`Selecionar ${item.name}`}
+                          />
+                        </td>
+                        <td>
+                          <div style={{ fontWeight: 600, color: 'var(--ink-primary)' }}>
+                            {item.name}
                           </div>
-                        )}
-                      </td>
-                      <td>
-                        <OperationStateBadge state={item.state} />
-                      </td>
-                      <td>{renderLastOperationResult(item, onOpenOperation)}</td>
-                      <td style={{ textAlign: 'right' }}>
-                        <ArrowRight size={15} color="var(--ink-muted)" />
-                      </td>
-                    </tr>
-                  ))}
+                          <div className="mono" style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                            {item.sku}
+                          </div>
+                        </td>
+                        <td className="num-col tabular">
+                          {item.productFormat === 'V' ? item.variationCount : '—'}
+                        </td>
+                        <td className="num-col tabular" style={{ fontWeight: 550 }}>
+                          {formatBRL(item.price)}
+                        </td>
+                        <td className="num-col tabular">{item.totalQuantity}</td>
+                        <td className="tabular" style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+                          {formatDateTime(item.createdAt)}
+                        </td>
+                        <td>
+                          <OperationStateBadge state={item.state} />
+                        </td>
+                        <td>{renderOperationAction(item, onOpenOperation)}</td>
+                        <td style={{ textAlign: 'right' }}>
+                          <ArrowRight size={14} color="var(--ink-muted)" />
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -328,7 +425,7 @@ export function DraftListView({ onOpenDraft, onOpenOperation }: DraftListViewPro
             {total > pageSize && (
               <div
                 style={{
-                  padding: '12px 16px',
+                  padding: '10px 16px',
                   borderTop: '1px solid var(--border-subtle)',
                   display: 'flex',
                   alignItems: 'center',
@@ -338,7 +435,7 @@ export function DraftListView({ onOpenDraft, onOpenOperation }: DraftListViewPro
                 }}
               >
                 <span className="tabular">
-                  Mostrando {items.length} de {total} rascunhos (página {page} de {totalPages})
+                  {items.length} de {total} · página {page}/{totalPages}
                 </span>
                 <div style={{ display: 'flex', gap: 8 }}>
                   <button
@@ -363,6 +460,18 @@ export function DraftListView({ onOpenDraft, onOpenOperation }: DraftListViewPro
           </>
         )}
       </div>
+
+      {showBatchModal && (
+        <BatchSendModal
+          selectedDrafts={selectedItems}
+          blingStatus={blingStatus}
+          onClose={() => setShowBatchModal(false)}
+          onCompleted={async () => {
+            setSelectedIds(new Set());
+            await loadDrafts();
+          }}
+        />
+      )}
     </div>
   );
 }

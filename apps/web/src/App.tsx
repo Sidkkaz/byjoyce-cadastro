@@ -149,6 +149,7 @@ export function App() {
 
         {route.page === 'drafts' && (
           <DraftListView
+            blingStatus={blingStatus}
             onOpenDraft={(id) => navigate(`/drafts/${encodeURIComponent(id)}`)}
             onOpenOperation={(id) => navigate(`/operations/${encodeURIComponent(id)}`)}
           />
