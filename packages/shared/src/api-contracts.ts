@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { AuditEventSchema } from './audit.js';
 import {
   BlingOAuthConnectionStateSchema,
+  BlingStockOperationSchema,
   StockConsistencyReportSchema,
 } from './bling.js';
 import { DimensionsCmSchema } from './domain-config.js';
@@ -309,6 +310,58 @@ export const ReconcileOperationResponseSchema = z.object({
   draft: ProductDraftSchema.nullable(),
 });
 export type ReconcileOperationResponse = z.infer<typeof ReconcileOperationResponseSchema>;
+
+export const StockCheckResponseSchema = z.object({
+  ok: z.literal(true),
+  operationId: z.string(),
+  depositId: z.number().int().positive(),
+  checkedAt: z.string().datetime(),
+  allVerified: z.boolean(),
+  divergencesFound: z.number().int().min(0),
+  stockReport: StockConsistencyReportSchema,
+  draft: ProductDraftSchema,
+  operation: OperationRecordSchema,
+});
+export type StockCheckResponse = z.infer<typeof StockCheckResponseSchema>;
+
+export const StockAdjustItemInputSchema = z.object({
+  sku: z.string().min(1),
+  blingProductId: z.number().int().positive(),
+  operacao: BlingStockOperationSchema,
+  quantidade: z.number().nonnegative(),
+  observacoes: z.string().max(300).optional(),
+});
+export type StockAdjustItemInput = z.infer<typeof StockAdjustItemInputSchema>;
+
+export const StockAdjustRequestSchema = z.object({
+  depositId: z.number().int().positive().optional(),
+  items: z.array(StockAdjustItemInputSchema).min(1).max(200),
+});
+export type StockAdjustRequest = z.infer<typeof StockAdjustRequestSchema>;
+
+export const StockAdjustItemResultSchema = z.object({
+  sku: z.string(),
+  blingProductId: z.number().int().positive(),
+  operacao: BlingStockOperationSchema,
+  quantidade: z.number().nonnegative(),
+  movementId: z.number().int().positive().nullable(),
+  actualAfter: z.number().nullable(),
+  status: z.enum(['VERIFIED', 'CORRECTED', 'MISMATCH', 'FAILED', 'SKIPPED']),
+  error: z.string().nullable(),
+});
+export type StockAdjustItemResult = z.infer<typeof StockAdjustItemResultSchema>;
+
+export const StockAdjustResponseSchema = z.object({
+  ok: z.literal(true),
+  operationId: z.string(),
+  depositId: z.number().int().positive(),
+  adjustedAt: z.string().datetime(),
+  results: z.array(StockAdjustItemResultSchema),
+  stockReport: StockConsistencyReportSchema,
+  draft: ProductDraftSchema,
+  operation: OperationRecordSchema,
+});
+export type StockAdjustResponse = z.infer<typeof StockAdjustResponseSchema>;
 
 // ---------------------------------------------------------------------------
 // 5. Bling OAuth Status & Deposits API

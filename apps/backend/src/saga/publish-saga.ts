@@ -7,6 +7,11 @@ import {
   type OperationState,
   type ProductDraft,
   type ReconcileOperationResponse,
+  type StockAdjustItemInput,
+  type StockAdjustItemResult,
+  type StockAdjustResponse,
+  type StockCheckResponse,
+  type StockConsistencyItem,
   type StockConsistencyReport,
   type ValidationIssue,
 } from '@byjoyce/shared';
@@ -619,6 +624,441 @@ export class PublishSagaService {
         draft,
       };
     });
+  }
+
+  /**
+   * Executes a live `GET /estoques/saldos/{depositId}` against Bling for all
+   * created products/variations of an operation, updates draft & stockReport in SQLite,
+   * and records an audit event.
+   */
+  public async checkOperationStock(params: {
+    operationId: string;
+    actorId: string;
+    correlationId: string;
+    depositId?: number;
+  }): Promise<StockCheckResponse> {
+    const lockKey = `lock:op:commit:${params.operationId}`;
+    return this.deps.operationalStore.withLock(lockKey, 30_000, async () => {
+      const { operation, draft, parentId, depositId, ctx } =
+        await this.loadOperationAndDepositForStock(
+          params.operationId,
+          params.correlationId,
+          params.depositId,
+        );
+
+      const { updatedDraft, report } = await this.refreshStockFromBling({
+        operation,
+        draft,
+        parentId,
+        depositId,
+        ctx,
+      });
+
+      this.deps.auditService.record({
+        correlationId: params.correlationId,
+        operationId: operation.id,
+        draftId: updatedDraft.id,
+        eventType: 'BLING_STOCK_VERIFIED',
+        actorType: 'operator',
+        actorId: params.actorId,
+        previousState: operation.state,
+        nextState: operation.state,
+        summary: `Conferência manual de estoque (GET) em ${report.items.length} item(ns): ${report.divergencesFound} divergência(s).`,
+        metadata: {
+          depositId,
+          allVerified: report.allVerified,
+          divergencesFound: report.divergencesFound,
+        },
+      });
+
+      return {
+        ok: true,
+        operationId: operation.id,
+        depositId,
+        checkedAt: report.checkedAt,
+        allVerified: report.allVerified,
+        divergencesFound: report.divergencesFound,
+        stockReport: report,
+        draft: updatedDraft,
+        operation,
+      };
+    });
+  }
+
+  /**
+   * Executes manual stock adjustments (`POST /estoques` with `operacao`: 'E' | 'S' | 'B')
+   * for selected SKUs of an operation, then runs `GET /estoques/saldos/{depositId}`
+   * to confirm the updated balances in Bling.
+   */
+  public async adjustOperationStock(params: {
+    operationId: string;
+    actorId: string;
+    correlationId: string;
+    depositId?: number;
+    items: StockAdjustItemInput[];
+  }): Promise<StockAdjustResponse> {
+    const lockKey = `lock:op:commit:${params.operationId}`;
+    return this.deps.operationalStore.withLock(lockKey, 60_000, async () => {
+      let { operation, draft, parentId, depositId, ctx } =
+        await this.loadOperationAndDepositForStock(
+          params.operationId,
+          params.correlationId,
+          params.depositId,
+        );
+
+      // Validate every target belongs to this operation's draft
+      const validIds = new Set<number>();
+      if (draft.productFormat === 'S') {
+        validIds.add(parentId);
+      } else {
+        for (const v of draft.variations) {
+          if (v.blingProductId !== null) validIds.add(v.blingProductId);
+        }
+      }
+
+      for (const item of params.items) {
+        if (!validIds.has(item.blingProductId)) {
+          throw new SagaHttpError({
+            statusCode: 400,
+            code: 'INVALID_STOCK_TARGET',
+            message: `Produto Bling #${item.blingProductId} (${item.sku}) não pertence à operação ${operation.id}.`,
+          });
+        }
+      }
+
+      const movementIdsByTarget = new Map<number, number>();
+      const postErrorsByTarget = new Map<number, string>();
+
+      for (const item of params.items) {
+        try {
+          const movementId = await this.deps.blingStock.postStockMovement(
+            {
+              produto: { id: item.blingProductId, codigo: item.sku },
+              deposito: { id: depositId },
+              operacao: item.operacao,
+              quantidade: item.quantidade,
+              observacoes:
+                item.observacoes ??
+                `Ajuste manual (${item.operacao}) Byjoyce [op:${operation.id}]`,
+            },
+            ctx,
+          );
+          movementIdsByTarget.set(item.blingProductId, movementId);
+
+          this.deps.auditService.record({
+            correlationId: params.correlationId,
+            operationId: operation.id,
+            draftId: draft.id,
+            eventType: 'BLING_STOCK_POSTED',
+            actorType: 'operator',
+            actorId: params.actorId,
+            previousState: operation.state,
+            nextState: operation.state,
+            summary: `Ajuste de estoque (${item.operacao}=${item.quantidade}) enviado para ${item.sku} (mov #${movementId}).`,
+            metadata: {
+              sku: item.sku,
+              blingProductId: item.blingProductId,
+              depositId,
+              operacao: item.operacao,
+              quantidade: item.quantidade,
+              movementId,
+            },
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          postErrorsByTarget.set(item.blingProductId, msg);
+          this.deps.auditService.record({
+            correlationId: params.correlationId,
+            operationId: operation.id,
+            draftId: draft.id,
+            eventType: 'BLING_STOCK_POST_FAILED',
+            actorType: 'operator',
+            actorId: params.actorId,
+            previousState: operation.state,
+            nextState: operation.state,
+            summary: `Falha no ajuste de estoque (${item.operacao}=${item.quantidade}) para ${item.sku}: ${msg}`,
+            metadata: {
+              sku: item.sku,
+              blingProductId: item.blingProductId,
+              depositId,
+              operacao: item.operacao,
+              quantidade: item.quantidade,
+            },
+          });
+        }
+      }
+
+      const { updatedDraft, report } = await this.refreshStockFromBling({
+        operation,
+        draft,
+        parentId,
+        depositId,
+        ctx,
+        movementIdsByTarget,
+        postErrorsByTarget,
+      });
+      draft = updatedDraft;
+
+      // If all items are now verified and operation was awaiting manual intervention/partial, complete it
+      if (
+        report.allVerified &&
+        (operation.state === 'NEEDS_MANUAL_INTERVENTION' ||
+          operation.state === 'PARTIAL_SUCCESS' ||
+          operation.state === 'STOCK_VERIFYING')
+      ) {
+        try {
+          const completed = this.transitionBoth(operation.id, draft, 'COMPLETED', {
+            correlationId: params.correlationId,
+            actorType: 'operator',
+            actorId: params.actorId,
+            summary: `Operação ${operation.id} concluída após ajuste manual de estoque.`,
+            eventType: 'OPERATION_COMPLETED',
+            errorCode: null,
+            errorMessage: null,
+          });
+          operation = completed.operation;
+          draft = completed.draft;
+        } catch {
+          // Keep current state if state machine disallows direct transition
+        }
+      }
+
+      this.deps.auditService.record({
+        correlationId: params.correlationId,
+        operationId: operation.id,
+        draftId: draft.id,
+        eventType: 'BLING_STOCK_VERIFIED',
+        actorType: 'operator',
+        actorId: params.actorId,
+        previousState: operation.state,
+        nextState: operation.state,
+        summary: `Pós-ajuste conferido via GET: ${report.divergencesFound} divergência(s) restante(s).`,
+        metadata: {
+          depositId,
+          adjustedItems: params.items.length,
+          divergencesFound: report.divergencesFound,
+        },
+      });
+
+      const results: StockAdjustItemResult[] = params.items.map((item) => {
+        const reportItem = report.items.find(
+          (r) => (r.variationId ?? r.productId) === item.blingProductId,
+        );
+        const postErr = postErrorsByTarget.get(item.blingProductId) ?? null;
+        return {
+          sku: item.sku,
+          blingProductId: item.blingProductId,
+          operacao: item.operacao,
+          quantidade: item.quantidade,
+          movementId: movementIdsByTarget.get(item.blingProductId) ?? null,
+          actualAfter: reportItem?.actual ?? null,
+          status: postErr ? 'FAILED' : (reportItem?.status ?? 'VERIFIED'),
+          error: postErr ?? reportItem?.error ?? null,
+        };
+      });
+
+      return {
+        ok: true,
+        operationId: operation.id,
+        depositId,
+        adjustedAt: report.checkedAt,
+        results,
+        stockReport: report,
+        draft,
+        operation,
+      };
+    });
+  }
+
+  private async loadOperationAndDepositForStock(
+    operationId: string,
+    correlationId: string,
+    explicitDepositId?: number,
+  ): Promise<{
+    operation: OperationRecord;
+    draft: ProductDraft;
+    parentId: number;
+    depositId: number;
+    ctx: { correlationId: string; operationId: string; draftId: string };
+  }> {
+    const operation = this.deps.repos.operations.getById(operationId);
+    if (!operation) {
+      throw new SagaHttpError({
+        statusCode: 404,
+        code: 'OPERATION_NOT_FOUND',
+        message: `Operação ${operationId} não encontrada.`,
+      });
+    }
+    const draft = this.deps.repos.drafts.getByOperationId(operation.id);
+    if (!draft) {
+      throw new SagaHttpError({
+        statusCode: 404,
+        code: 'DRAFT_NOT_FOUND',
+        message: `Rascunho da operação ${operation.id} não encontrado.`,
+      });
+    }
+    const parentId = draft.blingParentProductId ?? operation.blingParentProductId;
+    if (parentId === null) {
+      throw new SagaHttpError({
+        statusCode: 409,
+        code: 'PRODUCT_NOT_CREATED',
+        message: 'Produto-pai ainda não foi cadastrado no Bling para esta operação.',
+      });
+    }
+    const ctx = {
+      correlationId,
+      operationId: operation.id,
+      draftId: draft.id,
+    };
+    const depositId = explicitDepositId ?? (await this.resolveDepositId(draft, ctx));
+    if (depositId === null) {
+      throw new SagaHttpError({
+        statusCode: 422,
+        code: 'NO_ACTIVE_DEPOSIT',
+        message: 'Nenhum depósito ativo disponível no Bling (verifique o escopo de Depósitos ou BLING_DEFAULT_DEPOSIT_ID).',
+      });
+    }
+    return { operation, draft, parentId, depositId, ctx };
+  }
+
+  private async refreshStockFromBling(params: {
+    operation: OperationRecord;
+    draft: ProductDraft;
+    parentId: number;
+    depositId: number;
+    ctx: { correlationId: string; operationId: string; draftId: string };
+    movementIdsByTarget?: Map<number, number>;
+    postErrorsByTarget?: Map<number, string>;
+  }): Promise<{ updatedDraft: ProductDraft; report: StockConsistencyReport }> {
+    const { operation, draft, parentId, depositId, ctx, movementIdsByTarget, postErrorsByTarget } =
+      params;
+
+    const targets =
+      draft.productFormat === 'S'
+        ? [
+            {
+              sku: draft.sku,
+              productId: parentId,
+              variationId: null as number | null,
+              blingTargetId: parentId,
+              expected: draft.quantity,
+            },
+          ]
+        : draft.variations
+            .filter((v) => v.blingProductId !== null)
+            .map((v) => ({
+              sku: v.sku,
+              productId: parentId,
+              variationId: v.blingProductId!,
+              blingTargetId: v.blingProductId!,
+              expected: v.quantity,
+            }));
+
+    const balances =
+      targets.length > 0
+        ? await this.deps.blingStock.getBalancesForDeposit(
+            depositId,
+            targets.map((t) => t.blingTargetId),
+            ctx,
+          )
+        : new Map();
+
+    const items: StockConsistencyItem[] = targets.map((t) => {
+      const snap = balances.get(t.blingTargetId);
+      const actual = snap ? snap.saldoFisico : 0;
+      const postErr = postErrorsByTarget?.get(t.blingTargetId) ?? null;
+      const matched = Math.abs(actual - t.expected) <= 1e-6;
+      const status: StockConsistencyItem['status'] = postErr
+        ? 'FAILED'
+        : matched
+          ? t.expected === 0 && !snap
+            ? 'SKIPPED'
+            : 'VERIFIED'
+          : 'MISMATCH';
+      const error =
+        postErr ??
+        (status === 'MISMATCH'
+          ? `Esperado ${t.expected}, encontrado ${actual} no Bling`
+          : null);
+
+      return {
+        sku: t.sku,
+        productId: t.productId,
+        variationId: t.variationId,
+        depositId,
+        expected: t.expected,
+        actual,
+        corrected: Boolean(movementIdsByTarget?.has(t.blingTargetId)) && matched,
+        attempts: 1,
+        status,
+        error,
+      };
+    });
+
+    const divergencesFound = items.filter(
+      (i) => i.status === 'MISMATCH' || i.status === 'FAILED',
+    ).length;
+
+    const report: StockConsistencyReport = {
+      operationId: operation.id,
+      depositId,
+      items,
+      allVerified: divergencesFound === 0,
+      divergencesFound,
+      correctionsApplied: items.filter((i) => i.corrected).length,
+      requiresManualIntervention: divergencesFound > 0,
+      checkedAt: new Date().toISOString(),
+    };
+
+    let updatedDraft: ProductDraft;
+    if (draft.productFormat === 'S') {
+      const item = items[0];
+      updatedDraft = this.deps.repos.drafts.saveExecutionState({
+        ...draft,
+        depositId,
+        simpleStockStatus:
+          item?.status === 'VERIFIED' || item?.status === 'CORRECTED'
+            ? 'VERIFIED'
+            : item?.status === 'SKIPPED'
+              ? 'SKIPPED'
+              : item?.status === 'FAILED'
+                ? 'FAILED'
+                : 'MISMATCH',
+        simpleStockVerifiedQuantity: item?.actual ?? null,
+        simpleStockMovementId:
+          movementIdsByTarget?.get(parentId) ?? draft.simpleStockMovementId,
+        simpleStockError: item?.error ?? null,
+      });
+    } else {
+      const itemByVarId = new Map(items.map((i) => [i.variationId, i]));
+      updatedDraft = this.deps.repos.drafts.saveExecutionState({
+        ...draft,
+        depositId,
+        variations: draft.variations.map((v) => {
+          if (v.blingProductId === null) return v;
+          const item = itemByVarId.get(v.blingProductId);
+          if (!item) return v;
+          return {
+            ...v,
+            stockStatus:
+              item.status === 'VERIFIED' || item.status === 'CORRECTED'
+                ? 'VERIFIED'
+                : item.status === 'SKIPPED'
+                  ? 'SKIPPED'
+                  : item.status === 'FAILED'
+                    ? 'FAILED'
+                    : 'MISMATCH',
+            stockVerifiedQuantity: item.actual,
+            stockMovementId:
+              movementIdsByTarget?.get(v.blingProductId) ?? v.stockMovementId,
+            stockError: item.error,
+          };
+        }),
+      });
+    }
+
+    this.deps.repos.operations.saveStockReport(operation.id, report);
+    return { updatedDraft, report };
   }
 
   private async executeCommitPipeline(params: {

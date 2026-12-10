@@ -16,6 +16,8 @@ import {
   ProductDraftSchema,
   ReadyResponseSchema,
   ReconcileOperationResponseSchema,
+  StockAdjustResponseSchema,
+  StockCheckResponseSchema,
   ValidateDraftResponseSchema,
   type ApproveDraftRequest,
   type ApproveDraftResponse,
@@ -39,6 +41,9 @@ import {
   type RecalculateSkuRequest,
   type ReconcileOperationResponse,
   type RetryOperationRequest,
+  type StockAdjustRequest,
+  type StockAdjustResponse,
+  type StockCheckResponse,
   type ValidateDraftResponse,
 } from '@byjoyce/shared';
 import type { ZodType, ZodTypeDef } from 'zod';
@@ -384,6 +389,28 @@ export const apiClient = {
     return requestJson(`/operations/${encodeURIComponent(operationId)}/reconcile`, {
       method: 'POST',
       schema: ReconcileOperationResponseSchema,
+    });
+  },
+
+  async checkOperationStock(
+    operationId: string,
+    depositId?: number,
+  ): Promise<StockCheckResponse> {
+    const qs = depositId !== undefined ? `?depositId=${depositId}` : '';
+    return requestJson(`/operations/${encodeURIComponent(operationId)}/stock-check${qs}`, {
+      method: 'GET',
+      schema: StockCheckResponseSchema,
+    });
+  },
+
+  async adjustOperationStock(
+    operationId: string,
+    payload: StockAdjustRequest,
+  ): Promise<StockAdjustResponse> {
+    return requestJson(`/operations/${encodeURIComponent(operationId)}/stock-adjust`, {
+      method: 'POST',
+      body: payload,
+      schema: StockAdjustResponseSchema,
     });
   },
 };

@@ -22,6 +22,7 @@ import {
   PatchDraftRequestSchema,
   RecalculateSkuRequestSchema,
   RetryOperationRequestSchema,
+  StockAdjustRequestSchema,
   WhatsAppIngestRequestSchema,
   type ApiErrorBody,
   type DomainConfig,
@@ -1330,6 +1331,46 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
         operationId: req.params.id,
         actorId: req.operatorSession!.user.username,
         correlationId: req.correlationId,
+      });
+      return reply.code(200).send(result);
+    },
+  );
+
+  app.get<{ Params: { id: string }; Querystring: { depositId?: string } }>(
+    '/api/v1/operations/:id/stock-check',
+    { preHandler: requireOperator },
+    async (req, reply) => {
+      const depositId = req.query.depositId ? Number(req.query.depositId) : undefined;
+      if (depositId !== undefined && (!Number.isInteger(depositId) || depositId <= 0)) {
+        return sendError(
+          reply,
+          400,
+          'INVALID_DEPOSIT_ID',
+          'depositId deve ser um inteiro positivo.',
+          req.correlationId,
+        );
+      }
+      const result = await publishSaga.checkOperationStock({
+        operationId: req.params.id,
+        actorId: req.operatorSession!.user.username,
+        correlationId: req.correlationId,
+        depositId,
+      });
+      return reply.code(200).send(result);
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    '/api/v1/operations/:id/stock-adjust',
+    { preHandler: requireOperator },
+    async (req, reply) => {
+      const body = StockAdjustRequestSchema.parse(req.body);
+      const result = await publishSaga.adjustOperationStock({
+        operationId: req.params.id,
+        actorId: req.operatorSession!.user.username,
+        correlationId: req.correlationId,
+        depositId: body.depositId,
+        items: body.items,
       });
       return reply.code(200).send(result);
     },

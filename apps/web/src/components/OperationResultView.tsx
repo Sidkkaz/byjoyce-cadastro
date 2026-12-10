@@ -14,12 +14,14 @@ import {
   ChevronRight,
   FileText,
   GitCompare,
+  PackageCheck,
   Play,
   RefreshCw,
   Search,
   ShieldAlert,
+  SlidersHorizontal,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiClientError, apiClient } from '../api/client';
 import {
   AUDIT_ACTOR_LABELS,
@@ -89,6 +91,15 @@ export function OperationResultView({
 
   const [retrying, setRetrying] = useState(false);
   const [reconciling, setReconciling] = useState(false);
+  const [checkingStock, setCheckingStock] = useState(false);
+  const [adjustingStock, setAdjustingStock] = useState(false);
+  const [stockAdjustTarget, setStockAdjustTarget] = useState<{
+    sku: string;
+    blingProductId: number;
+    operacao: 'E' | 'S' | 'B';
+    quantidade: string;
+    observacoes: string;
+  } | null>(null);
   const [actionMessage, setActionMessage] = useState<{
     tone: 'success' | 'info' | 'warning' | 'danger';
     text: string;
@@ -179,6 +190,146 @@ export function OperationResultView({
       });
     } finally {
       setReconciling(false);
+    }
+  };
+
+  const handleCheckStock = async () => {
+    setCheckingStock(true);
+    setActionMessage(null);
+    try {
+      const res = await apiClient.checkOperationStock(operationId);
+      await fetchOperationAndAudit(true);
+      setActionMessage({
+        tone: res.allVerified ? 'success' : 'warning',
+        text: res.allVerified
+          ? `Estoque conferido via GET no Bling (Depósito #${res.depositId}): todos os ${res.stockReport.items.length} SKU(s) estão exatos.`
+          : `Conferência via GET concluída (Depósito #${res.depositId}): ${res.divergencesFound} divergência(s) encontrada(s).`,
+        findings: res.stockReport.items
+          .filter((i) => i.status === 'MISMATCH' || i.status === 'FAILED')
+          .map((i) => `${i.sku}: esperado ${i.expected}, encontrado ${i.actual ?? '—'}`),
+      });
+    } catch (err) {
+      setActionMessage({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : 'Erro ao conferir estoque no Bling.',
+      });
+    } finally {
+      setCheckingStock(false);
+    }
+  };
+
+  const handleFixDivergences = async () => {
+    if (!detail?.draft) return;
+    const d = detail.draft;
+    const divergentItems: Array<{
+      sku: string;
+      blingProductId: number;
+      operacao: 'B';
+      quantidade: number;
+    }> = [];
+
+    if (d.productFormat === 'S' && d.blingParentProductId) {
+      const reportItem = detail.stockReport?.items.find((i) => i.sku === d.sku);
+      const actual = reportItem?.actual ?? d.simpleStockVerifiedQuantity;
+      if (
+        d.simpleStockStatus === 'MISMATCH' ||
+        d.simpleStockStatus === 'FAILED' ||
+        (actual !== null && actual !== d.quantity)
+      ) {
+        divergentItems.push({
+          sku: d.sku,
+          blingProductId: d.blingParentProductId,
+          operacao: 'B',
+          quantidade: d.quantity,
+        });
+      }
+    } else if (d.productFormat === 'V') {
+      for (const v of d.variations) {
+        if (!v.blingProductId) continue;
+        const reportItem = detail.stockReport?.items.find((i) => i.sku === v.sku);
+        const actual = reportItem?.actual ?? v.stockVerifiedQuantity;
+        if (
+          v.stockStatus === 'MISMATCH' ||
+          v.stockStatus === 'FAILED' ||
+          (actual !== null && actual !== v.quantity)
+        ) {
+          divergentItems.push({
+            sku: v.sku,
+            blingProductId: v.blingProductId,
+            operacao: 'B',
+            quantidade: v.quantity,
+          });
+        }
+      }
+    }
+
+    if (divergentItems.length === 0) return;
+
+    setAdjustingStock(true);
+    setActionMessage(null);
+    try {
+      const res = await apiClient.adjustOperationStock(operationId, { items: divergentItems });
+      await fetchOperationAndAudit(true);
+      setActionMessage({
+        tone: res.stockReport.allVerified ? 'success' : 'warning',
+        text: `Ajuste via POST enviado para ${divergentItems.length} SKU(s) e reconferido via GET: ${res.stockReport.divergencesFound} divergência(s) restante(s).`,
+        findings: res.results.map(
+          (r) =>
+            `${r.sku}: ${r.error ? `falhou (${r.error})` : `saldo atual no Bling = ${r.actualAfter ?? '—'}`}`,
+        ),
+      });
+    } catch (err) {
+      setActionMessage({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : 'Erro ao corrigir divergências de estoque.',
+      });
+    } finally {
+      setAdjustingStock(false);
+    }
+  };
+
+  const handleSubmitRowAdjust = async () => {
+    if (!stockAdjustTarget) return;
+    const qty = Number(stockAdjustTarget.quantidade);
+    if (!Number.isFinite(qty) || qty < 0) {
+      setActionMessage({
+        tone: 'danger',
+        text: 'Informe uma quantidade válida (maior ou igual a 0).',
+      });
+      return;
+    }
+    setAdjustingStock(true);
+    setActionMessage(null);
+    try {
+      const res = await apiClient.adjustOperationStock(operationId, {
+        items: [
+          {
+            sku: stockAdjustTarget.sku,
+            blingProductId: stockAdjustTarget.blingProductId,
+            operacao: stockAdjustTarget.operacao,
+            quantidade: qty,
+            ...(stockAdjustTarget.observacoes.trim()
+              ? { observacoes: stockAdjustTarget.observacoes.trim() }
+              : {}),
+          },
+        ],
+      });
+      await fetchOperationAndAudit(true);
+      const r = res.results[0];
+      setStockAdjustTarget(null);
+      setActionMessage({
+        tone: r?.error ? 'danger' : 'success',
+        text: r?.error
+          ? `Falha ao ajustar ${r.sku}: ${r.error}`
+          : `Estoque de ${r?.sku} ajustado via POST (${r?.operacao}=${r?.quantidade}) e confirmado via GET: saldo atual = ${r?.actualAfter ?? '—'}.`,
+      });
+    } catch (err) {
+      setActionMessage({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : 'Erro ao ajustar estoque no Bling.',
+      });
+    } finally {
+      setAdjustingStock(false);
     }
   };
 
@@ -359,30 +510,54 @@ export function OperationResultView({
             </p>
           </div>
 
-          {isRecoverable && (
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {draft?.blingParentProductId && (
               <button
                 type="button"
                 className="btn"
-                onClick={handleReconcile}
-                disabled={reconciling || retrying}
+                onClick={handleCheckStock}
+                disabled={checkingStock || adjustingStock || reconciling || retrying}
               >
-                <GitCompare size={15} />
-                {reconciling ? 'Reconciliando…' : 'Reconciliar com Bling'}
+                <PackageCheck size={15} />
+                {checkingStock ? 'Conferindo GET…' : 'Conferir estoque (GET)'}
               </button>
-              {(operation.state === 'PARTIAL_SUCCESS' || operation.state === 'FAILED') && (
+            )}
+            {draft?.blingParentProductId && metrics && metrics.divergencesCount > 0 && (
+              <button
+                type="button"
+                className="btn btn-approve"
+                onClick={handleFixDivergences}
+                disabled={adjustingStock || checkingStock || reconciling || retrying}
+              >
+                <SlidersHorizontal size={15} />
+                {adjustingStock ? 'Corrigindo POST…' : 'Corrigir divergências (POST)'}
+              </button>
+            )}
+            {isRecoverable && (
+              <>
                 <button
                   type="button"
-                  className="btn btn-approve"
-                  onClick={handleRetry}
-                  disabled={retrying || reconciling}
+                  className="btn"
+                  onClick={handleReconcile}
+                  disabled={reconciling || retrying || checkingStock || adjustingStock}
                 >
-                  <Play size={15} />
-                  {retrying ? 'Retomando…' : 'Retomar operação'}
+                  <GitCompare size={15} />
+                  {reconciling ? 'Reconciliando…' : 'Reconciliar com Bling'}
                 </button>
-              )}
-            </div>
-          )}
+                {(operation.state === 'PARTIAL_SUCCESS' || operation.state === 'FAILED') && (
+                  <button
+                    type="button"
+                    className="btn btn-approve"
+                    onClick={handleRetry}
+                    disabled={retrying || reconciling || checkingStock || adjustingStock}
+                  >
+                    <Play size={15} />
+                    {retrying ? 'Retomando…' : 'Retomar operação'}
+                  </button>
+                )}
+              </>
+            )}
+          </div>
         </div>
       </div>
 
@@ -545,6 +720,7 @@ export function OperationResultView({
                   <th className="num-col">Esperado</th>
                   <th className="num-col">Conferido</th>
                   <th>Movimento / Detalhe</th>
+                  <th style={{ width: 96 }}>Ações</th>
                 </tr>
               </thead>
               <tbody>
@@ -588,7 +764,96 @@ export function OperationResultView({
                       <span style={{ color: 'var(--ink-muted)' }}>—</span>
                     )}
                   </td>
+                  <td>
+                    {draft.productFormat === 'S' && draft.blingParentProductId ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() =>
+                          setStockAdjustTarget({
+                            sku: draft.sku,
+                            blingProductId: draft.blingParentProductId!,
+                            operacao: 'E',
+                            quantidade: '1',
+                            observacoes: '',
+                          })
+                        }
+                        disabled={adjustingStock}
+                      >
+                        Ajustar
+                      </button>
+                    ) : (
+                      <span style={{ color: 'var(--ink-muted)', fontSize: 12 }}>—</span>
+                    )}
+                  </td>
                 </tr>
+
+                {draft.productFormat === 'S' &&
+                  stockAdjustTarget &&
+                  stockAdjustTarget.blingProductId === draft.blingParentProductId && (
+                    <tr>
+                      <td colSpan={9} style={{ background: 'var(--bg-subtle, #f7f7f5)', padding: '10px 14px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <span className="mono" style={{ fontWeight: 600, fontSize: 12 }}>
+                            {stockAdjustTarget.sku}
+                          </span>
+                          <select
+                            className="input"
+                            style={{ width: 'auto', minWidth: 165, padding: '5px 8px', fontSize: 12.5 }}
+                            value={stockAdjustTarget.operacao}
+                            onChange={(e) =>
+                              setStockAdjustTarget({
+                                ...stockAdjustTarget,
+                                operacao: e.target.value as 'E' | 'S' | 'B',
+                              })
+                            }
+                          >
+                            <option value="E">Inserir no estoque (+E)</option>
+                            <option value="S">Remover do estoque (-S)</option>
+                            <option value="B">Definir saldo exato (=B)</option>
+                          </select>
+                          <input
+                            type="number"
+                            min={0}
+                            step={1}
+                            className="input"
+                            style={{ width: 90, padding: '5px 8px', fontSize: 12.5 }}
+                            value={stockAdjustTarget.quantidade}
+                            onChange={(e) =>
+                              setStockAdjustTarget({ ...stockAdjustTarget, quantidade: e.target.value })
+                            }
+                            aria-label="Quantidade"
+                          />
+                          <input
+                            type="text"
+                            className="input"
+                            style={{ flex: 1, minWidth: 160, padding: '5px 8px', fontSize: 12.5 }}
+                            placeholder="Observação opcional"
+                            value={stockAdjustTarget.observacoes}
+                            onChange={(e) =>
+                              setStockAdjustTarget({ ...stockAdjustTarget, observacoes: e.target.value })
+                            }
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-approve"
+                            onClick={handleSubmitRowAdjust}
+                            disabled={adjustingStock}
+                          >
+                            {adjustingStock ? 'Enviando…' : 'Aplicar (POST)'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            onClick={() => setStockAdjustTarget(null)}
+                            disabled={adjustingStock}
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
 
                 {/* Variations */}
                 {draft.variations.map((v) => {
@@ -596,14 +861,14 @@ export function OperationResultView({
                   const actualQty = reportItem?.actual ?? v.stockVerifiedQuantity;
                   const errText = reportItem?.error ?? v.stockError;
                   return (
-                    <tr
-                      key={v.id}
-                      className={
-                        v.stockStatus === 'MISMATCH' || v.stockStatus === 'FAILED'
-                          ? 'row-error'
-                          : undefined
-                      }
-                    >
+                    <Fragment key={v.id}>
+                      <tr
+                        className={
+                          v.stockStatus === 'MISMATCH' || v.stockStatus === 'FAILED'
+                            ? 'row-error'
+                            : undefined
+                        }
+                      >
                       <td>
                         <span className="badge badge-info">Variação</span>
                       </td>
@@ -633,7 +898,94 @@ export function OperationResultView({
                           <span style={{ color: 'var(--ink-muted)' }}>—</span>
                         )}
                       </td>
+                      <td>
+                        {v.blingProductId ? (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() =>
+                              setStockAdjustTarget({
+                                sku: v.sku,
+                                blingProductId: v.blingProductId!,
+                                operacao: 'E',
+                                quantidade: '1',
+                                observacoes: '',
+                              })
+                            }
+                            disabled={adjustingStock}
+                          >
+                            Ajustar
+                          </button>
+                        ) : (
+                          <span style={{ color: 'var(--ink-muted)', fontSize: 12 }}>—</span>
+                        )}
+                      </td>
                     </tr>
+                    {stockAdjustTarget && stockAdjustTarget.blingProductId === v.blingProductId && (
+                      <tr key={`${v.id}-adjust`}>
+                        <td colSpan={9} style={{ background: 'var(--bg-subtle, #f7f7f5)', padding: '10px 14px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <span className="mono" style={{ fontWeight: 600, fontSize: 12 }}>
+                              {stockAdjustTarget.sku}
+                            </span>
+                            <select
+                              className="input"
+                              style={{ width: 'auto', minWidth: 165, padding: '5px 8px', fontSize: 12.5 }}
+                              value={stockAdjustTarget.operacao}
+                              onChange={(e) =>
+                                setStockAdjustTarget({
+                                  ...stockAdjustTarget,
+                                  operacao: e.target.value as 'E' | 'S' | 'B',
+                                })
+                              }
+                            >
+                              <option value="E">Inserir no estoque (+E)</option>
+                              <option value="S">Remover do estoque (-S)</option>
+                              <option value="B">Definir saldo exato (=B)</option>
+                            </select>
+                            <input
+                              type="number"
+                              min={0}
+                              step={1}
+                              className="input"
+                              style={{ width: 90, padding: '5px 8px', fontSize: 12.5 }}
+                              value={stockAdjustTarget.quantidade}
+                              onChange={(e) =>
+                                setStockAdjustTarget({ ...stockAdjustTarget, quantidade: e.target.value })
+                              }
+                              aria-label="Quantidade"
+                            />
+                            <input
+                              type="text"
+                              className="input"
+                              style={{ flex: 1, minWidth: 160, padding: '5px 8px', fontSize: 12.5 }}
+                              placeholder="Observação opcional"
+                              value={stockAdjustTarget.observacoes}
+                              onChange={(e) =>
+                                setStockAdjustTarget({ ...stockAdjustTarget, observacoes: e.target.value })
+                              }
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-approve"
+                              onClick={handleSubmitRowAdjust}
+                              disabled={adjustingStock}
+                            >
+                              {adjustingStock ? 'Enviando…' : 'Aplicar (POST)'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-ghost"
+                              onClick={() => setStockAdjustTarget(null)}
+                              disabled={adjustingStock}
+                            >
+                              Cancelar
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                    </Fragment>
                   );
                 })}
               </tbody>
