@@ -1017,6 +1017,134 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
     },
   );
 
+  app.post(
+    '/api/v1/drafts/reparse-errored',
+    { preHandler: requireOperator },
+    async (req, reply) => {
+      const actorId = req.operatorSession!.user.username;
+      const allDrafts = repos.drafts.list({ page: 1, pageSize: 100 });
+      const candidates = allDrafts.items.filter(
+        (summary) =>
+          EDITABLE_STATES.has(summary.state) &&
+          (summary.state === 'NEEDS_REVIEW' ||
+            summary.totalQuantity === 0 ||
+            summary.blockingIssueCount > 0 ||
+            summary.warningIssueCount > 0),
+      );
+
+      const results: Array<{
+        id: string;
+        oldSku: string;
+        sku: string;
+        name: string;
+        state: string;
+        variationCount: number;
+        totalQuantity: number;
+      }> = [];
+
+      let firstScan = true;
+      for (const summary of candidates) {
+        const current = repos.drafts.getById(summary.id);
+        if (!current || !EDITABLE_STATES.has(current.state) || !current.rawMessageText.trim()) {
+          continue;
+        }
+
+        const parsed = await parserService.parse(current.rawMessageText);
+        const prefixInfo = domainConfigService.resolveSkuPrefix(
+          parsed.name || current.rawMessageText,
+        );
+        const allocatedSkus = await skuService.allocateForDraft({
+          draftId: current.id,
+          operationId: current.operationId,
+          correlationId: req.correlationId,
+          prefix: parsed.skuPrefixHint || prefixInfo.prefix,
+          minDigits: prefixInfo.minDigits,
+          explicitParentSku: parsed.skuExplicit,
+          forceCatalogRescan: firstScan,
+          variations: parsed.variations.map((v) => ({
+            attributeValue: v.attributeValue,
+            attributes: v.attributes,
+            skuSuffix: v.skuSuffix,
+          })),
+        });
+        firstScan = false;
+
+        const rebuilt = buildDraftFromParsedMessage({
+          draftId: current.id,
+          operationId: current.operationId,
+          ingest: {
+            event: 'messages.upsert',
+            instance: 'reparse',
+            messageId: current.whatsappMessageId ?? current.id,
+            remoteJid: current.senderJid ?? 'operator@local',
+            senderName: current.senderName ?? undefined,
+            messageType: 'text',
+            messageTimestamp: Math.floor(Date.now() / 1000),
+            rawText: current.rawMessageText,
+            media: current.media,
+          },
+          parsed,
+          allocatedSkus,
+          domainConfigService,
+          defaultDepositId: current.depositId,
+        });
+
+        const nextDraft: ProductDraft = {
+          ...rebuilt,
+          depositId: current.depositId,
+          categoryId: current.categoryId,
+          createdAt: current.createdAt,
+        };
+
+        const saved = repos.drafts.updateWithOptimisticLock({
+          draftId: current.id,
+          expectedVersion: current.version,
+          nextDraft,
+          actorId,
+          changes: [{ field: 'reparse', oldValue: current.sku, newValue: nextDraft.sku }],
+        });
+
+        if (saved.state !== current.state) {
+          repos.operations.transitionState(current.operationId, saved.state, {
+            reason: `Rascunho reprocessado por ${actorId}`,
+          });
+        }
+
+        auditService.record({
+          correlationId: req.correlationId,
+          operationId: current.operationId,
+          draftId: current.id,
+          eventType: 'DRAFT_EDITED',
+          actorType: 'operator',
+          actorId,
+          previousState: current.state,
+          nextState: saved.state,
+          summary: `Rascunho reprocessado (${saved.sku}, ${saved.variations.length} variações, estoque ${saved.productFormat === 'V' ? saved.variations.reduce((a, v) => a + v.quantity, 0) : saved.quantity})`,
+        });
+
+        const totalQty =
+          saved.productFormat === 'V'
+            ? saved.variations.reduce((a, v) => a + v.quantity, 0)
+            : saved.quantity;
+        results.push({
+          id: saved.id,
+          oldSku: current.sku,
+          sku: saved.sku,
+          name: saved.name,
+          state: saved.state,
+          variationCount: saved.variations.length,
+          totalQuantity: totalQty,
+        });
+      }
+
+      return reply.code(200).send({
+        ok: true,
+        reparsedCount: results.length,
+        items: results,
+      });
+    },
+  );
+
   app.post<{ Params: { id: string } }>(
     '/api/v1/drafts/:id/recalculate-sku',
     { preHandler: requireOperator },

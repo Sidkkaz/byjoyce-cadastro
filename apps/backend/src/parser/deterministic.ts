@@ -294,7 +294,7 @@ export function parseWhatsAppMessageDeterministic(rawText: string): ParsedProduc
       }
       return val < 1 ? val : Math.round((val / 1000) * 100000) / 100000;
     };
-    const netWeightMatch = line.match(/peso\s+l[íi]q(?:uido)?\s*[:\-]?\s*(\d+(?:[.,]\d+)?)\s*(kg|g|gramas?)?/i);
+    const netWeightMatch = line.match(/peso\s+l[íi]q(?:uido)?\s*[\u201c\u201d"':;\-]*\s*(\d+(?:[.,]\d+)?)\s*(kg|g|gramas?)?/i);
     if (netWeightMatch?.[1]) {
       const val = parseBrazilianNumber(netWeightMatch[1]);
       if (val !== null) {
@@ -302,7 +302,7 @@ export function parseWhatsAppMessageDeterministic(rawText: string): ParsedProduc
       }
       consumedLines.add(i);
     }
-    const grossWeightMatch = line.match(/peso\s+brut[oa]\s*[:\-]?\s*(\d+(?:[.,]\d+)?)\s*(kg|g|gramas?)?/i);
+    const grossWeightMatch = line.match(/peso\s+brut[oa]\s*[\u201c\u201d"':;\-]*\s*(\d+(?:[.,]\d+)?)\s*(kg|g|gramas?)?/i);
     if (grossWeightMatch?.[1]) {
       const val = parseBrazilianNumber(grossWeightMatch[1]);
       if (val !== null) {
@@ -311,7 +311,7 @@ export function parseWhatsAppMessageDeterministic(rawText: string): ParsedProduc
       consumedLines.add(i);
     }
     if (netWeightKg === null && grossWeightKg === null) {
-      const weightMatch = line.match(/\bpeso\s*[:\-]?\s*(\d+(?:[.,]\d+)?)\s*(kg|g|gramas?)?\b/i);
+      const weightMatch = line.match(/\bpeso\s*[\u201c\u201d"':;\-]*\s*(\d+(?:[.,]\d+)?)\s*(kg|g|gramas?)?\b/i);
       if (weightMatch?.[1]) {
         const val = parseBrazilianNumber(weightMatch[1]);
         if (val !== null) {
@@ -375,15 +375,27 @@ export function parseWhatsAppMessageDeterministic(rawText: string): ParsedProduc
         consumedLines.add(i);
         continue;
       }
+
+      // Simple unit-only quantity line: "13 und", "10 unidades", "5 pcs"
+      const unitOnlyMatch = line.match(
+        /^(-?\d+)\s*(?:und|unid(?:ade)?s?|un\.?|p[çc]s?|pe[çc]as?)\.?$/i,
+      );
+      if (unitOnlyMatch?.[1]) {
+        quantity = Number(unitOnlyMatch[1]);
+        consumedLines.add(i);
+        continue;
+      }
     }
 
     // Leading-quantity variation lines:
-    // e.g. "8 und dourado tamanho 20", "21 und dourado número 19", "6 und cor prata número 19", "5 und azul"
-    const leadingQtyVars = tryParseLeadingQtyVariationLine(line);
-    if (leadingQtyVars.length > 0) {
-      explicitVariations.push(...leadingQtyVars);
-      consumedLines.add(i);
-      continue;
+    // e.g. "8 und dourado tamanho 20", "1 prata tamanho 16", "9 dourado", "2- Modelo 1"
+    if (!eachQtyMatch) {
+      const leadingQtyVars = tryParseLeadingQtyVariationLine(line);
+      if (leadingQtyVars.length > 0) {
+        explicitVariations.push(...leadingQtyVars);
+        consumedLines.add(i);
+        continue;
+      }
     }
 
     // Check bullet/matrix variation lines:
@@ -576,7 +588,9 @@ function cleanProductName(rawLine: string): string {
 }
 
 function tryParseLeadingQtyVariationLine(line: string): ParsedVariation[] {
-  const m = line.match(/^(-?\d+)\s*(?:und?s?|unid(?:ade)?s?|p[çc]s?|pe[çc]as?)\.?\s*(?:[-–:]\s*)?(.+)$/i);
+  const m = line.match(
+    /^(-?\d+)\s*(?:(?:und|unid(?:ade)?s?|un\.?|p[çc]s?|pe[çc]as?)\s+)?(?:[-–:]\s*)?(.+)$/i,
+  );
   if (!m?.[1] || !m[2]) return [];
   const qty = Number(m[1]);
   if (!Number.isFinite(qty)) return [];
@@ -584,7 +598,22 @@ function tryParseLeadingQtyVariationLine(line: string): ParsedVariation[] {
   let rest = m[2].trim();
   // Strip optional leading "cor "
   rest = rest.replace(/^cor\s*[:\-]?\s+/i, '').trim();
-  if (!rest) return [];
+  if (!rest || /^(?:de\s+)?cada$/i.test(rest)) return [];
+
+  // Explicit model line: "2- Modelo 1", "3 modelo 2"
+  if (/^modelo\b/i.test(rest)) {
+    const modelLabel = normalizeAsciiUpper(rest);
+    return [
+      {
+        attributes: { MODELO: modelLabel },
+        attributeName: 'MODELO',
+        attributeValue: modelLabel,
+        quantity: qty,
+        price: null,
+        costPrice: null,
+      },
+    ];
+  }
 
   // Check for explicit size/number suffix: "dourado tamanho 20", "prata número 19", "nº 18"
   const sizeMatch = rest.match(/^(.*?)\b(?:tamanho|tam\.?|n[úu]mero|num\.?|n[º°])\s*[:\-]?\s*([A-Za-z0-9]+)\s*$/i);

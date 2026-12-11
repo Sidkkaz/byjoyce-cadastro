@@ -110,6 +110,7 @@ export function DraftListView({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchBusy, setBatchBusy] = useState(false);
   const [exportingSkus, setExportingSkus] = useState(false);
+  const [reparsing, setReparsing] = useState(false);
   const [batchFeedback, setBatchFeedback] = useState<string | null>(null);
   const [showBatchModal, setShowBatchModal] = useState(false);
 
@@ -276,6 +277,27 @@ export function DraftListView({
     await loadDrafts();
   };
 
+  const handleReparseErrored = async () => {
+    setReparsing(true);
+    setBatchFeedback(null);
+    try {
+      const res = await apiClient.reparseErroredDrafts();
+      setLoadedDetails({});
+      await loadDrafts();
+      setBatchFeedback(
+        res.reparsedCount > 0
+          ? `${res.reparsedCount} rascunho(s) reprocessado(s) e corrigido(s) com sucesso.`
+          : 'Nenhum rascunho pendente/com erro para reprocessar.',
+      );
+    } catch (err) {
+      setBatchFeedback(
+        err instanceof Error ? err.message : 'Erro ao reprocessar rascunhos.',
+      );
+    } finally {
+      setReparsing(false);
+    }
+  };
+
   const handleExportParentSkus = async () => {
     setExportingSkus(true);
     setBatchFeedback(null);
@@ -313,6 +335,15 @@ export function DraftListView({
       <div className="page-header" style={{ marginBottom: 14 }}>
         <h1 className="page-title">Rascunhos ({total})</h1>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={handleReparseErrored}
+            disabled={reparsing || loading}
+          >
+            <RefreshCw size={14} className={reparsing ? 'spin' : undefined} />
+            {reparsing ? 'Reprocessando…' : 'Corrigir pendentes'}
+          </button>
           <button
             type="button"
             className="btn btn-sm"

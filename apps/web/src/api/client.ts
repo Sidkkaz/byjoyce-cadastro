@@ -422,4 +422,23 @@ export const apiClient = {
       schema: CatalogParentSkusResponseSchema,
     });
   },
+
+  async reparseErroredDrafts(): Promise<{
+    ok: boolean;
+    reparsedCount: number;
+    items: Array<{
+      id: string;
+      oldSku: string;
+      sku: string;
+      name: string;
+      state: string;
+      variationCount: number;
+      totalQuantity: number;
+    }>;
+  }> {
+    return requestJson('/drafts/reparse-errored', {
+      method: 'POST',
+      body: {},
+    });
+  },
 };
