@@ -5,6 +5,7 @@ export const SkuPrefixRuleSchema = z.object({
   categoryLabel: z.string().min(1),
   keywords: z.array(z.string().min(1)).min(1),
   minDigits: z.number().int().min(2).max(6).default(3),
+  minLastNumber: z.number().int().min(0).optional(),
 });
 export type SkuPrefixRule = z.infer<typeof SkuPrefixRuleSchema>;
 
@@ -92,12 +93,13 @@ export const DEFAULT_BYJOYCE_DOMAIN_CONFIG: DomainConfig = {
   skuMinDigits: 3,
   fallbackSkuPrefix: 'PRD',
   prefixRules: [
-    { prefix: 'CJT', categoryLabel: 'Conjunto', keywords: ['CONJUNTO', 'KIT'], minDigits: 3 },
-    { prefix: 'CLR', categoryLabel: 'Colar', keywords: ['COLAR', 'CHOKER', 'GARGANTILHA'], minDigits: 3 },
+    { prefix: 'RLG', categoryLabel: 'Relógio', keywords: ['RELOGIO', 'RIVIERA'], minDigits: 3, minLastNumber: 29 },
+    { prefix: 'CJT', categoryLabel: 'Conjunto', keywords: ['CONJUNTO', 'KIT'], minDigits: 3, minLastNumber: 159 },
+    { prefix: 'CLR', categoryLabel: 'Colar', keywords: ['COLAR', 'CHOKER', 'GARGANTILHA'], minDigits: 3, minLastNumber: 149 },
     { prefix: 'PLS', categoryLabel: 'Pulseira', keywords: ['PULSEIRA'], minDigits: 3 },
-    { prefix: 'BRC', categoryLabel: 'Bracelete', keywords: ['BRACELETE'], minDigits: 3 },
-    { prefix: 'BRN', categoryLabel: 'Brinco', keywords: ['BRINCO', 'ARGOLA'], minDigits: 3 },
-    { prefix: 'ANEL', categoryLabel: 'Anel', keywords: ['ANEL', 'ALIANCA'], minDigits: 3 },
+    { prefix: 'BRT', categoryLabel: 'Bracelete', keywords: ['BRACELETE'], minDigits: 3, minLastNumber: 85 },
+    { prefix: 'BRN', categoryLabel: 'Brinco', keywords: ['BRINCO', 'ARGOLA'], minDigits: 3, minLastNumber: 276 },
+    { prefix: 'ANEL', categoryLabel: 'Anel', keywords: ['ANEL', 'ALIANCA'], minDigits: 3, minLastNumber: 90 },
     { prefix: 'TRN', categoryLabel: 'Tornozeleira', keywords: ['TORNOZELEIRA'], minDigits: 3 },
   ],
   draftExpirationHours: 48,

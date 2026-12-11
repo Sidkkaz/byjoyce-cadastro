@@ -1023,14 +1023,27 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
     async (req, reply) => {
       const actorId = req.operatorSession!.user.username;
       const allDrafts = repos.drafts.list({ page: 1, pageSize: 100 });
-      const candidates = allDrafts.items.filter(
-        (summary) =>
-          EDITABLE_STATES.has(summary.state) &&
-          (summary.state === 'NEEDS_REVIEW' ||
-            summary.totalQuantity === 0 ||
-            summary.blockingIssueCount > 0 ||
-            summary.warningIssueCount > 0),
-      );
+      const candidates = allDrafts.items.filter((summary) => {
+        if (!EDITABLE_STATES.has(summary.state)) return false;
+        const expectedPrefix = domainConfigService.resolveSkuPrefix(summary.name).prefix;
+        const rule = domainConfigService
+          .getConfig()
+          .prefixRules.find((r) => r.prefix === expectedPrefix);
+        const skuNumMatch = summary.sku.match(/(\d+)$/);
+        const skuNum = skuNumMatch?.[1] ? Number.parseInt(skuNumMatch[1], 10) : null;
+        const outdatedPrefix = !summary.sku.toUpperCase().startsWith(`${expectedPrefix}-`);
+        const belowFloor =
+          rule?.minLastNumber !== undefined && skuNum !== null && skuNum <= rule.minLastNumber;
+
+        return (
+          summary.state === 'NEEDS_REVIEW' ||
+          summary.totalQuantity === 0 ||
+          summary.blockingIssueCount > 0 ||
+          summary.warningIssueCount > 0 ||
+          outdatedPrefix ||
+          belowFloor
+        );
+      });
 
       const results: Array<{
         id: string;

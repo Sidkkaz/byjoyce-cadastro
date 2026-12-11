@@ -20,6 +20,7 @@ export interface NextSkuComputationOptions {
   minDigits?: number;
   mode?: SkuPatternMode;
   occupiedSkus?: Iterable<string>;
+  minLastNumber?: number;
 }
 
 export interface NextSkuComputationResult {
@@ -140,6 +141,9 @@ export function computeNextSequentialSku(
   }
 
   const width = observedWidth > 0 ? observedWidth : minDigits;
+  if (options.minLastNumber !== undefined && options.minLastNumber > maxNum) {
+    maxNum = options.minLastNumber;
+  }
   let next = maxNum + 1;
   const format = (n: number) =>
     mode === 'attached'
@@ -277,11 +281,15 @@ export class SkuSequenceService {
           const seqMatch = explicit.match(/(\d+)$/);
           sequenceNumber = seqMatch?.[1] ? Number.parseInt(seqMatch[1], 10) : null;
         } else {
+          const rule = this.domainConfig.prefixRules.find(
+            (r) => r.prefix === normalizedPrefix,
+          );
           const computed = computeNextSequentialSku(catalogSkus, {
             prefix: input.mode === 'numeric' ? '' : normalizedPrefix,
             minDigits: input.minDigits ?? this.domainConfig.skuMinDigits,
             mode: input.mode ?? 'auto',
             occupiedSkus: occupiedReservationSkus,
+            minLastNumber: rule?.minLastNumber,
           });
           parentSku = computed.sku;
           sequenceNumber = computed.sequenceNumber;

@@ -293,11 +293,11 @@ describe('Backend Domain, Parser, SKU, Storage & Saga Unit Tests', () => {
     });
     expect(getRes.statusCode).toBe(200);
     const draft = getRes.json() as ProductDraft;
-    expect(draft.sku).toBe('CLR-146');
+    expect(draft.sku).toBe('CLR-150');
     expect(draft.productFormat).toBe('V');
     expect(draft.quantity).toBe(0);
     expect(draft.variations).toHaveLength(2);
-    expect(draft.variations.map((v) => v.sku)).toEqual(['CLR-146 DOURADO', 'CLR-146 PRATA']);
+    expect(draft.variations.map((v) => v.sku)).toEqual(['CLR-150 DOURADO', 'CLR-150 PRATA']);
 
     // 3. Edit name & price -> MUST NOT regenerate SKUs!
     const patchRes = await built.app.inject({
@@ -313,8 +313,8 @@ describe('Backend Domain, Parser, SKU, Storage & Saga Unit Tests', () => {
     expect(patchRes.statusCode).toBe(200);
     const edited = patchRes.json() as ProductDraft;
     expect(edited.version).toBe(2);
-    expect(edited.sku).toBe('CLR-146');
-    expect(edited.variations.map((v) => v.sku)).toEqual(['CLR-146 DOURADO', 'CLR-146 PRATA']);
+    expect(edited.sku).toBe('CLR-150');
+    expect(edited.variations.map((v) => v.sku)).toEqual(['CLR-150 DOURADO', 'CLR-150 PRATA']);
     expect(edited.variations[0]?.price).toBe(129.9);
 
     // 4. Approve and publish to mock Bling
