@@ -4,6 +4,7 @@ import {
   AuthMeResponseSchema,
   BlingOAuthAuthorizeResponseSchema,
   BlingOAuthStatusResponseSchema,
+  CatalogParentSkusResponseSchema,
   CSRF_HEADER,
   HealthResponseSchema,
   IDEMPOTENCY_HEADER,
@@ -25,6 +26,7 @@ import {
   type BlingOAuthAuthorizeResponse,
   type BlingOAuthStatusResponse,
   type CancelDraftRequest,
+  type CatalogParentSkusResponse,
   type HealthResponse,
   type ListDepositsResponse,
   type ListDraftsQuery,
@@ -411,6 +413,13 @@ export const apiClient = {
       method: 'POST',
       body: payload,
       schema: StockAdjustResponseSchema,
+    });
+  },
+
+  async getCatalogParentSkus(): Promise<CatalogParentSkusResponse> {
+    return requestJson('/catalog/parent-skus', {
+      method: 'GET',
+      schema: CatalogParentSkusResponseSchema,
     });
   },
 };

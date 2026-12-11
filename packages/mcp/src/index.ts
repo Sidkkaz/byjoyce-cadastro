@@ -238,6 +238,16 @@ server.tool(
   },
 );
 
+server.tool(
+  'byjoyce_list_parent_skus',
+  'Scan Bling GET /produtos and list all existing parent SKUs with prefix summary.',
+  {},
+  async () => {
+    const res = await client.request('GET', '/api/v1/catalog/parent-skus');
+    return toToolResult(res, res.status >= 400);
+  },
+);
+
 async function main() {
   const transport = new StdioServerTransport();
   await server.connect(transport);

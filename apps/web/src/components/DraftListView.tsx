@@ -13,6 +13,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
   Inbox,
   RefreshCw,
   Search,
@@ -108,6 +109,7 @@ export function DraftListView({
   const [error, setError] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchBusy, setBatchBusy] = useState(false);
+  const [exportingSkus, setExportingSkus] = useState(false);
   const [batchFeedback, setBatchFeedback] = useState<string | null>(null);
   const [showBatchModal, setShowBatchModal] = useState(false);
 
@@ -274,21 +276,62 @@ export function DraftListView({
     await loadDrafts();
   };
 
+  const handleExportParentSkus = async () => {
+    setExportingSkus(true);
+    setBatchFeedback(null);
+    try {
+      const data = await apiClient.getCatalogParentSkus();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `bling-skus-pai-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      const topPrefixes = data.byPrefix
+        .slice(0, 5)
+        .map((p) => `${p.prefix}: ${p.highestSku ?? `${p.count}x`}`)
+        .join(' · ');
+      setBatchFeedback(
+        `JSON exportado com ${data.totalParents} SKU(s) pai do Bling (${topPrefixes}).`,
+      );
+    } catch (err) {
+      setBatchFeedback(
+        err instanceof Error ? err.message : 'Erro ao consultar SKUs pai no Bling.',
+      );
+    } finally {
+      setExportingSkus(false);
+    }
+  };
+
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
   return (
     <div>
       <div className="page-header" style={{ marginBottom: 14 }}>
         <h1 className="page-title">Rascunhos ({total})</h1>
-        <button
-          type="button"
-          className="btn btn-sm"
-          onClick={() => void loadDrafts()}
-          disabled={loading}
-        >
-          <RefreshCw size={14} className={loading ? 'spin' : undefined} />
-          Atualizar
-        </button>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={handleExportParentSkus}
+            disabled={exportingSkus || loading}
+          >
+            <Download size={14} />
+            {exportingSkus ? 'Consultando Bling…' : 'Exportar SKUs Pai (.json)'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => void loadDrafts()}
+            disabled={loading}
+          >
+            <RefreshCw size={14} className={loading ? 'spin' : undefined} />
+            Atualizar
+          </button>
+        </div>
       </div>
 
       <div className="toolbar" style={{ marginBottom: 12 }}>

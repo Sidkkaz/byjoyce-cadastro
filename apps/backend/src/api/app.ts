@@ -1380,6 +1380,70 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
     return reply.code(200).send(metrics.snapshot());
   });
 
+  app.get('/api/v1/catalog/parent-skus', { preHandler: requireOperator }, async (req, reply) => {
+    const scan = await blingCatalog.listAllCatalogSkus(
+      { correlationId: req.correlationId },
+      { inspectVariationParents: false },
+    );
+
+    const items = scan.entries
+      .filter((entry) => !entry.isVariation && entry.parentId === null)
+      .map((entry) => ({
+        id: entry.id,
+        sku: entry.sku,
+        name: entry.name,
+        formato: entry.format,
+        tipo: entry.type,
+        situacao: entry.situation,
+      }))
+      .sort((a, b) => a.sku.localeCompare(b.sku, 'pt-BR', { numeric: true }));
+
+    const prefixMap = new Map<
+      string,
+      { count: number; highestNumber: number | null; highestSku: string | null }
+    >();
+
+    for (const item of items) {
+      const match = item.sku.trim().toUpperCase().match(/^([A-ZÀ-ÿ]+)[-_ ]?(\d+)$/i);
+      const numericOnly = /^\d+$/.test(item.sku.trim());
+      const prefix = match?.[1] ? match[1] : numericOnly ? 'NUMERIC' : 'OTHER';
+      const num = match?.[2]
+        ? Number.parseInt(match[2], 10)
+        : numericOnly
+          ? Number.parseInt(item.sku.trim(), 10)
+          : null;
+
+      const cur = prefixMap.get(prefix) ?? {
+        count: 0,
+        highestNumber: null,
+        highestSku: null,
+      };
+      cur.count += 1;
+      if (num !== null && (cur.highestNumber === null || num > cur.highestNumber)) {
+        cur.highestNumber = num;
+        cur.highestSku = item.sku;
+      }
+      prefixMap.set(prefix, cur);
+    }
+
+    const byPrefix = Array.from(prefixMap.entries())
+      .map(([prefix, info]) => ({
+        prefix,
+        count: info.count,
+        highestNumber: info.highestNumber,
+        highestSku: info.highestSku,
+      }))
+      .sort((a, b) => b.count - a.count || a.prefix.localeCompare(b.prefix));
+
+    return reply.code(200).send({
+      scannedAt: scan.scannedAt,
+      pagesFetched: scan.pagesFetched,
+      totalParents: items.length,
+      byPrefix,
+      items,
+    });
+  });
+
   // ===========================================================================
   // 6. Bling OAuth2 & Deposits API
   // ===========================================================================

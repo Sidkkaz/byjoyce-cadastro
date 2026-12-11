@@ -395,6 +395,33 @@ export const DepositOptionSchema = z.object({
 });
 export type DepositOption = z.infer<typeof DepositOptionSchema>;
 
+export const CatalogParentSkuItemSchema = z.object({
+  id: z.number().int().positive(),
+  sku: z.string(),
+  name: z.string(),
+  formato: z.enum(['S', 'V', 'E']),
+  tipo: z.enum(['P', 'S', 'N']),
+  situacao: z.enum(['A', 'I']),
+});
+export type CatalogParentSkuItem = z.infer<typeof CatalogParentSkuItemSchema>;
+
+export const CatalogPrefixSummarySchema = z.object({
+  prefix: z.string(),
+  count: z.number().int().min(0),
+  highestNumber: z.number().int().nullable(),
+  highestSku: z.string().nullable(),
+});
+export type CatalogPrefixSummary = z.infer<typeof CatalogPrefixSummarySchema>;
+
+export const CatalogParentSkusResponseSchema = z.object({
+  scannedAt: z.string().datetime(),
+  pagesFetched: z.number().int().min(0),
+  totalParents: z.number().int().min(0),
+  byPrefix: z.array(CatalogPrefixSummarySchema),
+  items: z.array(CatalogParentSkuItemSchema),
+});
+export type CatalogParentSkusResponse = z.infer<typeof CatalogParentSkusResponseSchema>;
+
 export const ListDepositsResponseSchema = z.object({
   items: z.array(DepositOptionSchema),
   defaultDepositId: z.number().int().positive().nullable(),
